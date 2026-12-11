@@ -1,0 +1,9 @@
+# Sample cell map for T-MAP (spec 18.4): maps the simple cells onto TST_*
+# wrappers (tests/tst_cells.v) and leaves AL_C2 / AL_SRL unmapped, so they
+# must be decomposed with --decompose.
+AL_INV    = TST_INV    A=A Y=Y
+AL_AND2   = TST_AND2   A=A B=B Y=Y
+AL_OR2    = TST_OR2    A=A B=B Y=Y
+AL_NOR2   = TST_NOR2   A=A B=B Y=Y
+AL_TIELO  = TST_TIELO  Y=Y
+AL_MUTEX2 = TST_MUTEX2 R1=R1 R2=R2 G1=G1 G2=G2

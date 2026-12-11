@@ -1,0 +1,20 @@
+// multisite: one channel used at several places. B is sent at three sites
+// (one in the init block), A is received at two sites, and T is a
+// dataless trigger. Exercises the OR-merged multi-site channel templates
+// (spec 10.2/10.4) and the START circuit for an init block (spec 9.7).
+process Multi(in A: chan<u8>, in T: chan, out B: chan<u8>) {
+  var x: u8;
+  var y: u8;
+  B ! 5;
+  loop {
+    T ?;
+    A ? x;
+    B ! x;
+    A ? y;
+    B ! x + y;
+  }
+}
+
+top MultiTop(in A: chan<u8>, in T: chan, out B: chan<u8>) {
+  inst m = Multi(A, T, B);
+}

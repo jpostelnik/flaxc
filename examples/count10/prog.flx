@@ -1,0 +1,17 @@
+// count10: on each trigger token on Go, emit 1..10 on N.
+// Exercises: dataless receive, while loop, loop-carried variable, send.
+process Counter(in Go: chan, out N: chan<u4>) {
+  var i: u4;
+  loop {
+    Go ?;
+    i = 0;
+    while (i < 10) {
+      i = i + 1;
+      N ! i;
+    }
+  }
+}
+
+top Count10(in Go: chan, out N: chan<u4>) {
+  inst c = Counter(Go, N);
+}

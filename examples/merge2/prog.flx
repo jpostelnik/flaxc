@@ -1,0 +1,17 @@
+// merge2: arbitrated merge of two input streams (spec 4.10).
+// The output carries a tag bit saying which input the value came from.
+// Output order between P and Q depends on timing; order within P (and
+// within Q) is preserved.
+process Merge2(in P: chan<u4>, in Q: chan<u4>, out R: chan<u5>) {
+  var v: u4;
+  loop {
+    select {
+      case P ? v: { R ! {u1(0), v}; }
+      case Q ? v: { R ! {u1(1), v}; }
+    }
+  }
+}
+
+top MergeTop(in P: chan<u4>, in Q: chan<u4>, out R: chan<u5>) {
+  inst m = Merge2(P, Q, R);
+}

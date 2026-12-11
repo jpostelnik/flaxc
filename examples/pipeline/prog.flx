@@ -1,0 +1,26 @@
+// pipeline: three stages. Each stage adds its own constant; the middle
+// stage splits its work into two parallel receives from a fan-out stage.
+// Exercises multi-process systems, internal channels and par.
+process Add(in I: chan<u8>, out O: chan<u8>) {
+  var x: u8;
+  loop { I ? x; O ! x + 1; }
+}
+
+process Split(in I: chan<u8>, out A: chan<u8>, out B: chan<u8>) {
+  var x: u8;
+  loop { I ? x; par { A ! x; B ! x + 2; } }
+}
+
+process Join(in A: chan<u8>, in B: chan<u8>, out O: chan<u8>) {
+  var a: u8;
+  var b: u8;
+  loop { par { A ? a; B ? b; } O ! a + b; }
+}
+
+top Pipeline(in I: chan<u8>, out O: chan<u8>) {
+  chan<u8> s1, pa, pb, s2;
+  inst st1 = Add(I, s1);
+  inst st2 = Split(s1, pa, pb);
+  inst st3 = Join(pa, pb, s2);
+  inst st4 = Add(s2, O);
+}

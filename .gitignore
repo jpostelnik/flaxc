@@ -1,0 +1,16 @@
+build/
+examples/*/out/
+
+# flow/: track only the scripts; everything else is tool output
+flow/*
+!flow/constraints.sdc
+!flow/genus_flex_ic.tcl
+!flow/innovus_pnr_new.tcl
+!flow/mmmc.tcl
+!flow/al_cells_g3sc.v
+
+
+examples/*/out/*
+
+../.vscode/
+.vscode/

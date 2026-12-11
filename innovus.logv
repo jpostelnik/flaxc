@@ -1,0 +1,50 @@
+[11/02 15:18:50      0s] 
+[11/02 15:18:50      0s] Cadence Innovus(TM) Implementation System.
+[11/02 15:18:50      0s] Copyright 2021 Cadence Design Systems, Inc. All rights reserved worldwide.
+[11/02 15:18:50      0s] 
+[11/02 15:18:50      0s] Version:	v21.37-s075_1, built Wed Mar 15 11:13:51 PDT 2023
+[11/02 15:18:50      0s] Options:	
+[11/02 15:18:50      0s] Date:		Mon Nov  2 15:18:50 2026
+[11/02 15:18:50      0s] Host:		ccg-rhel.eecs.umich.edu (x86_64 w/Linux 4.18.0-553.124.1.el8_10.x86_64) (128cores*256cpus*AMD EPYC 9575F 64-Core Processor 512KB)
+[11/02 15:18:50      0s] OS:		Red Hat Enterprise Linux 8.10 (Ootpa)
+[11/02 15:18:50      0s] 
+[11/02 15:18:50      0s] License:
+[11/02 15:18:50      0s] 		[15:18:50.245153] Configured Lic search path (21.01-s002): /usr/caen/FLEXlm/data/license.dat.cadence
+
+[11/02 15:18:50      0s] 		invs	Innovus Implementation System	21.1	checkout succeeded
+[11/02 15:18:50      0s] 		8 CPU jobs allowed with the current license(s). Use setMultiCpuUsage to set your required CPU count.
+[11/02 15:19:00      7s] Reset Parastics called with the command setExtractRCMode -reset@(#)CDS: Innovus v21.37-s075_1 (64bit) 03/15/2023 11:13 (Linux 3.10.0-693.el7.x86_64)
+[11/02 15:19:02      9s] @(#)CDS: NanoRoute 21.37-s075_1 NR230308-2354/21_17-UB (database version 18.20.604_1) {superthreading v2.17}
+[11/02 15:19:02      9s] @(#)CDS: AAE 21.17-s026 (64bit) 03/15/2023 (Linux 3.10.0-693.el7.x86_64)
+[11/02 15:19:02      9s] @(#)CDS: CTE 21.17-s025_1 () Mar 14 2023 11:00:06 ( )
+[11/02 15:19:02      9s] @(#)CDS: SYNTECH 21.17-s007_1 () Feb 20 2023 06:56:35 ( )
+[11/02 15:19:02      9s] @(#)CDS: CPE v21.17-s068
+[11/02 15:19:02      9s] @(#)CDS: IQuantus/TQuantus 21.1.1-s939 (64bit) Wed Nov 9 09:34:24 PST 2022 (Linux 3.10.0-693.el7.x86_64)
+[11/02 15:19:02      9s] @(#)CDS: OA 22.60-p087 Thu Feb  9 09:35:26 2023
+[11/02 15:19:02      9s] @(#)CDS: SGN 20.10-d001 (01-Jun-2020) (64 bit executable, Qt5.9.0)
+[11/02 15:19:02      9s] @(#)CDS: RCDB 11.15.0
+[11/02 15:19:02      9s] @(#)CDS: STYLUS 21.12-s019_1 (12/20/2022 05:13 PST)
+[11/02 15:19:02      9s] @(#)CDS: SystemPlanner-21.17Rel-10251 (21.17) (2023-02-02 17:22:51+0800)
+[11/02 15:19:02      9s] Create and set the environment variable TMPDIR to /tmp/innovus_temp_3671217_ccg-rhel.eecs.umich.edu_postelj_A6QOXG.
+
+[11/02 15:19:02      9s] Change the soft stacksize limit to 0.2%RAM (1408 mbytes). Set global soft_stack_size_limit to change the value.
+[11/02 15:19:03     10s] 
+[11/02 15:19:03     10s] **INFO:  MMMC transition support version v31-84 
+[11/02 15:19:03     10s] 
+[11/02 15:19:03     10s] <CMD> set_global _enable_mmmc_by_default_flow      $CTE::mmmc_default
+[11/02 15:19:03     10s] <CMD> suppressMessage ENCEXT-2799
+[11/02 15:19:03     10s] <CMD> win
+[11/02 15:19:25     11s] <CMD> zoomBox -0.02000 0.00000 0.11100 0.11700
+[11/02 15:19:25     11s] <CMD> zoomBox -0.03700 -0.00100 0.11700 0.13700
+[11/02 15:19:46     13s] 
+--------------------------------------------------------------------------------
+Exiting Innovus on Mon Nov  2 15:19:46 2026
+  Total CPU time:     0:00:21
+  Total real time:    0:01:07
+  Peak memory (main): 923.55MB
+
+[11/02 15:19:46     13s] 
+[11/02 15:19:46     13s] *** Memory Usage v#1 (Current mem = 1069.953M, initial mem = 486.906M) ***
+[11/02 15:19:46     13s] *** Message Summary: 0 warning(s), 0 error(s)
+[11/02 15:19:46     13s] 
+[11/02 15:19:46     13s] --- Ending "Innovus" (totcpu=0:00:21.4, real=0:00:56.0, mem=1070.0M) ---

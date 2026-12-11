@@ -1,0 +1,21 @@
+// ifchain: if / elif / elif / else. Lowers to a one-hot selector register
+// and a 4-way Case (spec L5), with four send sites on Y.
+process Classify(in X: chan<u8>, out Y: chan<u2>) {
+  var x: u8;
+  loop {
+    X ? x;
+    if (x < 10) {
+      Y ! 0;
+    } elif (x < 100) {
+      Y ! 1;
+    } elif (x < 200) {
+      Y ! 2;
+    } else {
+      Y ! 3;
+    }
+  }
+}
+
+top IfChain(in X: chan<u8>, out Y: chan<u2>) {
+  inst c = Classify(X, Y);
+}

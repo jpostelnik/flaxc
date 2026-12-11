@@ -1,0 +1,12 @@
+// buf: the simplest process, a one-place buffer.
+process Buf(in L: chan<u8>, out R: chan<u8>) {
+  var x: u8;
+  loop {
+    L ? x;
+    R ! x;
+  }
+}
+
+top BufTop(in L: chan<u8>, out R: chan<u8>) {
+  inst b = Buf(L, R);
+}

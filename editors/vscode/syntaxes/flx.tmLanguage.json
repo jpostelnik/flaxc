@@ -1,0 +1,129 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Flax",
+  "scopeName": "source.flax",
+  "fileTypes": ["flx"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#channel-ops" },
+    { "include": "#operators" },
+    { "include": "#identifiers" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.flax", "match": "//.*$" },
+        { "name": "comment.block.flax", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "comment": "process Name( / top Name(",
+          "match": "\\b(process|top)\\s+([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.flax" },
+            "2": { "name": "entity.name.function.flax" }
+          }
+        },
+        {
+          "comment": "inst name = Process(",
+          "match": "\\b(inst)\\s+([A-Za-z][A-Za-z0-9_]*)\\s*(=)\\s*([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.flax" },
+            "2": { "name": "variable.other.instance.flax" },
+            "3": { "name": "keyword.operator.assignment.flax" },
+            "4": { "name": "entity.name.type.flax" }
+          }
+        },
+        {
+          "comment": "var name: type / const NAME =",
+          "match": "\\b(var|const)\\s+([A-Za-z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.flax" },
+            "2": { "name": "variable.other.declaration.flax" }
+          }
+        },
+        {
+          "comment": "in Name: chan / out Name: chan (ports)",
+          "match": "\\b(in|out)\\s+([A-Za-z][A-Za-z0-9_]*)\\s*(:)",
+          "captures": {
+            "1": { "name": "storage.modifier.flax" },
+            "2": { "name": "variable.parameter.port.flax" },
+            "3": { "name": "punctuation.separator.flax" }
+          }
+        },
+        {
+          "comment": "select arm: case Chan ? var:",
+          "match": "\\b(case)\\s+([A-Za-z][A-Za-z0-9_]*)\\s*(\\?)",
+          "captures": {
+            "1": { "name": "keyword.control.flax" },
+            "2": { "name": "entity.name.tag.channel.flax" },
+            "3": { "name": "keyword.operator.channel.flax" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "keyword.control.flax", "match": "\\b(if|elif|else|while|do|loop|select|case|par|skip)\\b" },
+        { "name": "storage.type.flax", "match": "\\b(const|process|top|inst|var|chan)\\b" },
+        { "name": "storage.modifier.flax", "match": "\\b(in|out)\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        { "name": "storage.type.primitive.flax", "match": "\\b(bool|u[1-9][0-9]*)\\b" }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.flax", "match": "\\b(true|false)\\b" },
+        { "name": "constant.numeric.hex.flax", "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b" },
+        { "name": "constant.numeric.binary.flax", "match": "\\b0[bB][01][01_]*\\b" },
+        { "name": "constant.numeric.decimal.flax", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "channel-ops": {
+      "patterns": [
+        {
+          "comment": "send: Chan ! expr",
+          "match": "\\b([A-Za-z][A-Za-z0-9_]*)\\s*(!)(?!=)",
+          "captures": {
+            "1": { "name": "entity.name.tag.channel.flax" },
+            "2": { "name": "keyword.operator.channel.send.flax" }
+          }
+        },
+        {
+          "comment": "receive: Chan ? var",
+          "match": "\\b([A-Za-z][A-Za-z0-9_]*)\\s*(\\?)",
+          "captures": {
+            "1": { "name": "entity.name.tag.channel.flax" },
+            "2": { "name": "keyword.operator.channel.receive.flax" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.comparison.flax", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.logical.flax", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.arithmetic.flax", "match": "<<|>>|[-+*/%]" },
+        { "name": "keyword.operator.bitwise.flax", "match": "[&|^~]" },
+        { "name": "keyword.operator.assignment.flax", "match": "=" },
+        { "name": "keyword.operator.ternary.flax", "match": "\\?|:" },
+        { "name": "punctuation.terminator.flax", "match": ";" },
+        { "name": "punctuation.separator.flax", "match": "," }
+      ]
+    },
+    "identifiers": {
+      "patterns": [
+        { "name": "variable.other.flax", "match": "\\b[A-Za-z][A-Za-z0-9_]*\\b" }
+      ]
+    }
+  }
+}

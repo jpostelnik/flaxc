@@ -1,0 +1,22 @@
+const N = 4;
+
+process Dot(in A: chan<u8>, in B: chan<u8>, out D: chan<u20>) {
+  var a: u8;
+  var b: u8;
+  var acc: u20;
+  var i: u3;
+  loop {
+    acc = 0;
+    i = 0;
+    while (i < N) {
+      par { A ? a; B ? b; }          // fetch both elements concurrently
+      acc = acc + u20(u16(a) * u16(b));
+      i = i + 1;
+    }
+    D ! acc;
+  }
+}
+
+top DotTop(in A: chan<u8>, in B: chan<u8>, out D: chan<u20>) {
+  inst d = Dot(A, B, D);
+}

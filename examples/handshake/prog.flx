@@ -1,0 +1,27 @@
+// handshake: two modules talking over a request/response channel pair.
+// Ping takes a value from the outside, sends it to Pong, waits for the
+// reply and emits it. Pong adds one. Every arrow is a 4-phase handshake.
+process Ping(in X: chan<u8>, out Req: chan<u8>, in Resp: chan<u8>, out Y: chan<u8>) {
+  var x: u8;
+  var y: u8;
+  loop {
+    X ? x;
+    Req ! x;
+    Resp ? y;
+    Y ! y;
+  }
+}
+
+process Pong(in Req: chan<u8>, out Resp: chan<u8>) {
+  var v: u8;
+  loop {
+    Req ? v;
+    Resp ! v + 1;
+  }
+}
+
+top Handshake(in X: chan<u8>, out Y: chan<u8>) {
+  chan<u8> req, resp;
+  inst a = Ping(X, req, resp, Y);
+  inst b = Pong(req, resp);
+}

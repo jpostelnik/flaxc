@@ -1,0 +1,36 @@
+
+Cadence Innovus(TM) Implementation System.
+Copyright 2021 Cadence Design Systems, Inc. All rights reserved worldwide.
+
+Version:	v21.37-s075_1, built Wed Mar 15 11:13:51 PDT 2023
+Options:	
+Date:		Mon Nov  2 15:18:50 2026
+Host:		ccg-rhel.eecs.umich.edu (x86_64 w/Linux 4.18.0-553.124.1.el8_10.x86_64) (128cores*256cpus*AMD EPYC 9575F 64-Core Processor 512KB)
+OS:		Red Hat Enterprise Linux 8.10 (Ootpa)
+
+License:
+		[15:18:50.245153] Configured Lic search path (21.01-s002): /usr/caen/FLEXlm/data/license.dat.cadence
+
+		invs	Innovus Implementation System	21.1	checkout succeeded
+		8 CPU jobs allowed with the current license(s). Use setMultiCpuUsage to set your required CPU count.
+Change the soft stacksize limit to 0.2%RAM (1408 mbytes). Set global soft_stack_size_limit to change the value.
+
+**INFO:  MMMC transition support version v31-84 
+
+<CMD> set_global _enable_mmmc_by_default_flow      $CTE::mmmc_default
+<CMD> suppressMessage ENCEXT-2799
+<CMD> win
+<CMD> zoomBox -0.02000 0.00000 0.11100 0.11700
+<CMD> zoomBox -0.03700 -0.00100 0.11700 0.13700
+
+--------------------------------------------------------------------------------
+Exiting Innovus on Mon Nov  2 15:19:46 2026
+  Total CPU time:     0:00:21
+  Total real time:    0:01:07
+  Peak memory (main): 923.55MB
+
+
+*** Memory Usage v#1 (Current mem = 1069.953M, initial mem = 486.906M) ***
+*** Message Summary: 0 warning(s), 0 error(s)
+
+--- Ending "Innovus" (totcpu=0:00:21.4, real=0:00:56.0, mem=1070.0M) ---

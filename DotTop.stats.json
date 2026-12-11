@@ -1,0 +1,33 @@
+{
+  "eval_style": "dr",
+  "modules": {
+    "flx_Dot": {
+      "aig_and_nodes": 689,
+      "cells": {
+        "AL_AND2": 1034,
+        "AL_C2": 121,
+        "AL_INV": 34,
+        "AL_MUTEX2": 0,
+        "AL_NOR2": 2,
+        "AL_OR2": 778,
+        "AL_SRL": 64,
+        "AL_TIELO": 0
+      },
+      "expression_sites": 9,
+      "instances": 1,
+      "register_bits": 63
+    }
+  },
+  "top": "DotTop",
+  "total_cells": {
+    "AL_AND2": 1034,
+    "AL_C2": 121,
+    "AL_INV": 34,
+    "AL_MUTEX2": 0,
+    "AL_NOR2": 2,
+    "AL_OR2": 778,
+    "AL_SRL": 64,
+    "AL_TIELO": 0
+  },
+  "total_cells_flat": 2033
+}

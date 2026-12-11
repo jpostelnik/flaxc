@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flaxc: Asynchronous HLS for FlexIC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: #0B141C; overflow: hidden; }
+#stage { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: 0 0; }
+section { position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: hidden; }
+@media screen { section:not(.on) { display: none !important; } }
+section div { display: flex; flex-direction: column; min-width: 0; }
+h1, h2, h3 { font-weight: 600; }
+p, h1, h2, h3, td, th { overflow-wrap: break-word; }
+aside { display: none; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .35em .6em; border-bottom: 1px solid #DEDBD2; vertical-align: top; }
+th { font-weight: 600; border-bottom: 2px solid #15202B; }
+x-shape { display: block; flex: none; }
+x-shape[kind="arrow-right"] { clip-path: polygon(0 30%, 60% 30%, 60% 0, 100% 50%, 60% 100%, 60% 70%, 0 70%); }
+x-shape[kind="arrow-down"] { clip-path: polygon(30% 0, 70% 0, 70% 60%, 100% 60%, 50% 100%, 0 60%, 30% 60%); }
+#bar { position: fixed; right: 16px; bottom: 10px; font: 14px Arial, sans-serif; color: #7E8A96; mix-blend-mode: difference; }
+#notes { display: none; position: fixed; left: 0; right: 0; bottom: 0; max-height: 40%; overflow: auto; padding: 16px 24px; background: #15202Bf2; color: #F5F4EF; font: 18px/1.45 Arial, sans-serif; }
+#notes.on { display: block; }
+@media print {
+  @page { size: 1920px 1080px; margin: 0; }
+  html, body { height: auto; overflow: visible; background: none; }
+  #stage { position: static; transform: none !important; height: auto; }
+  section { position: relative; break-after: page; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  #bar, #notes { display: none !important; }
+}
+</style>
+</head>
+<body>
+<div id="stage">
+<section id="cover" data-transition="fade" style="background:#15202B;color:#F5F4EF;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px;display:flex;flex-direction:column;justify-content:center;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:28px;color:#6CC4BE;letter-spacing:2px">ASYNC-HLS · FLAXC 0.1</p>
+<h1 style="font-size:120px;font-weight:700;line-height:1.05;color:#F5F4EF">flaxc</h1>
+<p style="font-size:44px;line-height:1.3;color:#D9D6CC;width:1300px">A compiler that turns small concurrent programs into clockless circuits for flexible electronics</p>
+<div style="display:flex;flex-direction:row;gap:24px">
+<p style="font-size:26px;color:#15202B;background:#6CC4BE;padding:10px 22px;border-radius:999px">How it works</p>
+<p style="font-size:26px;color:#15202B;background:#6CC4BE;padding:10px 22px;border-radius:999px">Using flaxc</p>
+<p style="font-size:26px;color:#15202B;background:#6CC4BE;padding:10px 22px;border-radius:999px">Stage-by-stage example</p>
+<p style="font-size:26px;color:#15202B;background:#F0A060;padding:10px 22px;border-radius:999px">vs. Balsa</p>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#9AA4AE">UMich · async-hls · October 2026</p>
+<aside>flaxc takes programs in a small language, Flax, and produces a gate-level Verilog circuit with no clock, which keeps working whatever each gate's delay turns out to be. The deck covers why that matters on FlexIC, how the compiler is put together, how to use it, a walk through every stage on one example, and how it relates to Balsa, an earlier compiler of the same kind.</aside>
+</section>
+<section id="why" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">MOTIVATION</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">FlexIC gate speed varies too much to pick a safe clock</h2>
+<div style="display:flex;flex-direction:row;gap:64px;align-items:start">
+<table style="flex:1;font-size:28px;color:#15202B">
+<tr><th style="width:52%;text-align:left">What changes</th><th style="width:48%;text-align:left">How much</th></tr>
+<tr><td>Bending (3–5 mm radius)</td><td>−4.3% to +2.3%</td></tr>
+<tr><td>Temperature, 27 °C → 0 °C</td><td>17–39% slower</td></tr>
+<tr><td>Manufacturing and voltage extremes</td><td>+7.5% to −22%</td></tr>
+<tr><td>Device-to-device current spread</td><td>15–21% (std. dev. / mean)</td></tr>
+<tr><td>Supply 4.5 V → 3 V</td><td>yield drops 30% (timing faults)</td></tr>
+</table>
+<div style="width:520px;display:flex;flex-direction:column;gap:24px;background:#15202B;padding:40px;border-radius:16px">
+<p style="font-size:28px;color:#6CC4BE;font-weight:600">The case for dropping the clock</p>
+<p style="font-size:28px;line-height:1.4;color:#E6E3DA">The circuit runs as fast as its gates actually are, and it still works when a chip comes out slower than predicted.</p>
+<p style="font-size:24px;line-height:1.4;color:#B8BEC4">Manufacturing, voltage, temperature and aging matter most. Bending matters little.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Sources: Flex-RV (Nature 2024), FlexiCores, IGZO VCO on Gen 3 PDK · spec §1.1</p>
+<aside>The original motivation was delay that changes when the circuit bends, but the measurements show bending changes delay by only a few percent. Temperature, manufacturing and voltage extremes, and differences between neighboring transistors are much larger, and FlexiCores lost yield to timing faults at low supply voltage. A quasi-delay-insensitive (QDI) circuit stays correct for any gate delay, apart from a few local assumptions, so it tolerates all of these without timing data, which FlexIC does not publish.</aside>
+</section>
+<section id="what" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">THE PROJECT</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">flaxc turns Flax programs into clockless gate-level Verilog</h2>
+<p style="font-size:32px;line-height:1.4;color:#4A5260;width:1500px">Flax is a small language of processes: independent programs that talk only over channels. flaxc is a self-contained C++17 compiler (~5.4k lines, 16 stages) that outputs gate-by-gate Verilog using 8 generic cell types.</p>
+<div style="display:flex;flex-direction:row;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#FCFBF8;padding:40px;border:1px solid #DEDBD2;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#0E6E6B">Correct for any delay</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Blocks tell each other when work is done, and data signals its own arrival. Only a few local timing assumptions remain (spec §13).</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#FCFBF8;padding:40px;border:1px solid #DEDBD2;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#0E6E6B">Deterministic output</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Fixed build order, numbered names, no timestamps: the same input gives byte-identical files.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#FCFBF8;padding:40px;border:1px solid #DEDBD2;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#0E6E6B">Checkable at every stage</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Exact text dumps of internal forms, a reference interpreter, signaling monitors, and a circuit check on every compile.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">flaxc/README.md · docs/01-overview.md · spec/spec.md</p>
+<aside>The spec in spec/spec.md is the authoritative design document and was written to be complete enough that an implementer does not need to make design decisions. The compiler needs no outside tool such as ABC or Yosys when it runs; Icarus Verilog is only used for simulation.</aside>
+</section>
+<section id="pipeline" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">HOW IT WORKS</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">A straight pipeline: one file pair and one spec section per stage</h2>
+<div style="display:flex;flex-direction:row;align-items:center;gap:12px">
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">1</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Parse</p>
+<p style="font-size:24px;color:#B8BEC4">text → syntax tree</p>
+</div>
+<x-shape kind="arrow-right" style="background:#C8662B;width:36px;height:24px"></x-shape>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">2</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Analyze</p>
+<p style="font-size:24px;color:#B8BEC4">widths, scopes, rules</p>
+</div>
+<x-shape kind="arrow-right" style="background:#C8662B;width:36px;height:24px"></x-shape>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">3</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Lower</p>
+<p style="font-size:24px;color:#B8BEC4">syntax tree → Core IR</p>
+</div>
+<x-shape kind="arrow-right" style="background:#C8662B;width:36px;height:24px"></x-shape>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">4</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Synthesize</p>
+<p style="font-size:24px;color:#B8BEC4">AND/NOT graph per expression</p>
+</div>
+<x-shape kind="arrow-right" style="background:#C8662B;width:36px;height:24px"></x-shape>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">5</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Build</p>
+<p style="font-size:24px;color:#B8BEC4">templates → netlist</p>
+</div>
+<x-shape kind="arrow-right" style="background:#C8662B;width:36px;height:24px"></x-shape>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;background:#15202B;padding:24px;border-radius:12px">
+<p style="font-size:24px;color:#6CC4BE">6</p>
+<p style="font-size:28px;font-weight:600;color:#F5F4EF">Emit</p>
+<p style="font-size:24px;color:#B8BEC4">Verilog, testbench, stats</p>
+</div>
+</div>
+<table style="font-size:24px;color:#15202B">
+<tr><th style="width:24%;text-align:left">Side branch</th><th style="width:30%;text-align:left">Reads</th><th style="width:46%;text-align:left">Gives you</th></tr>
+<tr><td>--interp</td><td>the checked syntax tree (after 2)</td><td>expected outputs; shows where a stuck run is waiting</td></tr>
+<tr><td>--emit-dot</td><td>Core IR (after 3)</td><td>system block diagram, per-process flowcharts</td></tr>
+<tr><td>circuit checker</td><td>the netlist, or gate list (after 5)</td><td>one source per wire, no loose inputs, loops go through memory</td></tr>
+<tr><td>--cellmap / --decompose</td><td>the netlist (after 5)</td><td>real cells; C-elements (wait-for-all gates) from simple gates</td></tr>
+</table>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">src/lexer · parser · sema · lower · aig · build_netlist · verilog · tbgen — docs/01-overview.md</p>
+<aside>Stages only communicate through the data structures in the headers, so each can be read on its own. lexer.cpp and parser.cpp build the syntax tree; sema.cpp checks names, widths and channel rules; lower.cpp produces Core IR, the compiler's small internal form; aig.cpp turns each expression into an AND-inverter graph (AIG), a network of ANDs and NOTs; build_netlist.cpp fills in the data and control templates to make the netlist, the list of gates and wires; verilog.cpp, al_cells_v.cpp and tbgen.cpp write the outputs. main.cpp wires the stages together.</aside>
+</section>
+<section id="use-build" data-transition="fade" style="background:#15202B;color:#F5F4EF;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#6CC4BE;letter-spacing:2px">USING FLAXC · 1 OF 4</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15;color:#F5F4EF">Build once, then validate every example</h2>
+<div style="display:flex;flex-direction:row;gap:48px">
+<div style="flex:1;display:flex;flex-direction:column;gap:20px">
+<p style="font-size:28px;color:#B8BEC4">Needs a C++17 compiler, CMake ≥ 3.16 or make, Icarus Verilog 11+ for simulation, Graphviz optional.</p>
+<div style="background:#0B141C;padding:32px;border-radius:12px;border:1px solid #2C3A47">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px;line-height:1.6;color:#E6E3DA"><span style="color:#7E8A96"># build → build/flaxc</span><br>cmake -S . -B build<br>cmake --build build -j<br><br><span style="color:#7E8A96"># or, without CMake</span><br>make</p>
+</div>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:20px">
+<p style="font-size:28px;color:#B8BEC4">One command compiles, interprets, simulates and compares all 9 examples.</p>
+<div style="background:#0B141C;padding:32px;border-radius:12px;border:1px solid #2C3A47">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px;line-height:1.6;color:#E6E3DA">scripts/run_examples.sh<br>scripts/run_examples.sh gcd merge2<br>SEEDS="1 2 3" DELAYS="1,1000" \<br>&#160;&#160;STYLES="dr dims" \<br>&#160;&#160;scripts/run_examples.sh<br>ctest --test-dir build</p>
+</div>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#9AA4AE">On macOS the build scripts pick a linkable SDK via scripts/find_sdk.sh · flaxc/README.md</p>
+<aside>run_examples.sh exits non-zero on any failure, so it works in CI. ctest runs the unit tests, the examples and the cell-map test together. If linking fails on macOS with a tbd architecture error, find_sdk.sh normally fixes it; otherwise set SDKROOT to an older installed SDK.</aside>
+</section>
+<section id="use-write" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">USING FLAXC · 2 OF 4</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Processes, wired together in one top-level block</h2>
+<div style="display:flex;flex-direction:row;gap:48px;align-items:start">
+<div style="width:900px;background:#15202B;padding:32px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.4;color:#E6E3DA"><span style="color:#6CC4BE">process</span> Counter(<span style="color:#6CC4BE">in</span> Go: chan, <span style="color:#6CC4BE">out</span> N: chan&lt;u4&gt;) {<br>&#160;&#160;<span style="color:#6CC4BE">var</span> i: u4;<br>&#160;&#160;<span style="color:#6CC4BE">loop</span> {<br>&#160;&#160;&#160;&#160;Go ?;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;<span style="color:#7E8A96">// dataless receive</span><br>&#160;&#160;&#160;&#160;i = 0;<br>&#160;&#160;&#160;&#160;<span style="color:#6CC4BE">while</span> (i &lt; 10) {<br>&#160;&#160;&#160;&#160;&#160;&#160;i = i + 1;<br>&#160;&#160;&#160;&#160;&#160;&#160;N ! i;&#160;&#160;&#160;&#160;&#160;<span style="color:#7E8A96">// blocks until taken</span><br>&#160;&#160;&#160;&#160;}<br>&#160;&#160;}<br>}<br><span style="color:#6CC4BE">top</span> Count10(<span style="color:#6CC4BE">in</span> Go: chan, <span style="color:#6CC4BE">out</span> N: chan&lt;u4&gt;) {<br>&#160;&#160;<span style="color:#6CC4BE">inst</span> c = Counter(Go, N);<br>}</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:8px">
+<h3 style="font-size:28px;font-weight:600;color:#0E6E6B">Channels have no buffer</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Send (C ! e) and receive (C ? x) finish together: each waits for the other.</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<h3 style="font-size:28px;font-weight:600;color:#0E6E6B">Statements</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">assign, send, receive, if/elif/else, while, do...while, par (run in parallel), select (wait on several inputs)</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<h3 style="font-size:28px;font-weight:600;color:#0E6E6B">Types</h3>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Unsigned uN (1–64 bits) and bool. No signed numbers, arrays or procedures, on purpose.</p>
+</div>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">examples/count10/prog.flx · full rules in spec §4</p>
+<aside>Processes talk only through channels. select waits on several input channels at once and is the only source of randomness in a program's behavior. There is also no way to check a channel without waiting on it, so a program without select sends the same values on each channel whatever the timing. That is what makes the comparison between interpreter and circuit exact.</aside>
+</section>
+<section id="use-options" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">USING FLAXC · 3 OF 4</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">The command line</h2>
+<table style="font-size:26px;color:#15202B">
+<tr><th style="width:36%;text-align:left">Flag</th><th style="width:64%;text-align:left">What it does</th></tr>
+<tr><td>-o &lt;dir&gt;</td><td>output directory for Verilog, models, stats</td></tr>
+<tr><td>--eval-style dr | dims</td><td>logic style: dr (default, smaller) or dims (stricter, larger)</td></tr>
+<tr><td>--emit-tb · --emit-dot</td><td>also write the testbench · the Graphviz diagrams</td></tr>
+<tr><td>--dump=ast|core|aig|netlist</td><td>print an intermediate form and stop</td></tr>
+<tr><td>--interp --in-dir --out-dir</td><td>run the reference interpreter on test inputs</td></tr>
+<tr><td>--cellmap &lt;file&gt; · --decompose</td><td>map to a real library · build C-elements from simple gates</td></tr>
+<tr><td>--lint</td><td>check the program and print errors only (for editors)</td></tr>
+<tr><td>--top &lt;name&gt;</td><td>pick the top when a file has several</td></tr>
+</table>
+<p style="font-size:26px;color:#4A5260">Exit codes: <b>0</b> ok · <b>1</b> user error, messages printed · <b>2</b> internal error</p>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Typical: build/flaxc mydesign.flx -o out --emit-tb --emit-dot</p>
+<aside>Test inputs are one file per top-level input, named after the input with a .in suffix, one value per line in hex, or a dash for a channel with no data. Outputs come back in the same format. --lint backs the VS Code extension and the Vim/Neovim compiler plugin in editors/.</aside>
+</section>
+<section id="use-verify" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">USING FLAXC · 4 OF 4</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Every run checks the circuit against the program under random delays</h2>
+<div style="display:flex;flex-direction:row;gap:48px;align-items:start">
+<div style="flex:1;display:flex;flex-direction:column;gap:20px">
+<div style="display:flex;flex-direction:row;gap:20px;align-items:start">
+<p style="font-size:28px;font-weight:700;color:#C8662B;width:40px">1</p>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#15202B">Compile prog.flx to Verilog, testbench and diagrams</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:20px;align-items:start">
+<p style="font-size:28px;font-weight:700;color:#C8662B;width:40px">2</p>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#15202B">Run the reference interpreter on the .in test inputs</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:20px;align-items:start">
+<p style="font-size:28px;font-weight:700;color:#C8662B;width:40px">3</p>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#15202B">Simulate the circuit with a random delay per gate, the slowest up to 200× the fastest</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:20px;align-items:start">
+<p style="font-size:28px;font-weight:700;color:#C8662B;width:40px">4</p>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#15202B">Compare every output value and the output count; monitors flag any broken signaling rule</p>
+</div>
+</div>
+<div style="width:760px;display:flex;flex-direction:column;gap:16px">
+<div style="background:#15202B;padding:28px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.45;color:#E6E3DA"><span style="color:#7E8A96">$ scripts/run_examples.sh pipeline</span><br>pipeline dr 1 [10,10]&#160; <span style="color:#6CC4BE">PASS</span><br>pipeline dr 1 [1,20]&#160;&#160; <span style="color:#6CC4BE">PASS</span><br>pipeline dr 1 [1,200]&#160; <span style="color:#6CC4BE">PASS</span><br>&#160;&#160;… seeds 2 and 3 …<br>== 9 passed, 0 failed</p>
+</div>
+<p style="font-size:24px;line-height:1.4;color:#4A5260">Full suite: 310 unit checks, 162 example runs across both styles, plus 90 runs at a 1000× spread — all pass.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Output from this repo, 30 Oct 2026 · docs/07-verification.md</p>
+<aside>A program without select produces the same channel values whatever the timing, so comparing the interpreter with the gate-level simulation is exact. If any gate delay could break the circuit, enough random runs will show it as a wrong value, a deadlock or a broken signaling rule. A run prints FLX-DONE on success and FLX-PROTOCOL with the channel and rule on a violation. FLX-TIMEOUT means deadlock; --interp then reports which statement each instance is blocked on.</aside>
+</section>
+<section id="ex-source" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:32px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · SOURCE</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">The running example: a four-stage pipeline</h2>
+<div style="display:flex;flex-direction:row;gap:48px;align-items:start">
+<div style="width:1010px;background:#15202B;padding:28px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.35;color:#E6E3DA"><span style="color:#6CC4BE">process</span> Add(<span style="color:#6CC4BE">in</span> I: chan&lt;u8&gt;, <span style="color:#6CC4BE">out</span> O: chan&lt;u8&gt;) {<br>&#160;&#160;<span style="color:#6CC4BE">var</span> x: u8;<br>&#160;&#160;<span style="color:#6CC4BE">loop</span> { I ? x; O ! x + 1; }<br>}<br><span style="color:#6CC4BE">process</span> Split(<span style="color:#6CC4BE">in</span> I, <span style="color:#6CC4BE">out</span> A, <span style="color:#6CC4BE">out</span> B) { <span style="color:#7E8A96">// all chan&lt;u8&gt;</span><br>&#160;&#160;<span style="color:#6CC4BE">var</span> x: u8;<br>&#160;&#160;<span style="color:#6CC4BE">loop</span> { I ? x; <span style="color:#6CC4BE">par</span> { A ! x; B ! x + 2; } }<br>}<br><span style="color:#6CC4BE">process</span> Join(<span style="color:#6CC4BE">in</span> A, <span style="color:#6CC4BE">in</span> B, <span style="color:#6CC4BE">out</span> O) {<br>&#160;&#160;<span style="color:#6CC4BE">var</span> a: u8; <span style="color:#6CC4BE">var</span> b: u8;<br>&#160;&#160;<span style="color:#6CC4BE">loop</span> { <span style="color:#6CC4BE">par</span> { A ? a; B ? b; } O ! a + b; }<br>}<br><span style="color:#6CC4BE">top</span> Pipeline(<span style="color:#6CC4BE">in</span> I: chan&lt;u8&gt;, <span style="color:#6CC4BE">out</span> O: chan&lt;u8&gt;) {<br>&#160;&#160;chan&lt;u8&gt; s1, pa, pb, s2;<br>&#160;&#160;<span style="color:#6CC4BE">inst</span> st1 = Add(I, s1);&#160; <span style="color:#6CC4BE">inst</span> st2 = Split(s1, pa, pb);<br>&#160;&#160;<span style="color:#6CC4BE">inst</span> st3 = Join(pa, pb, s2); <span style="color:#6CC4BE">inst</span> st4 = Add(s2, O);<br>}</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:10px;align-items:start">
+<p style="font-size:24px;color:#6A717B">Value 0x01 through the system</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><x-shape kind="arrow-down" style="background:#C8662B;width:24px;height:36px"></x-shape><p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">I = 01</p></div>
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">st1 · Add +1</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><x-shape kind="arrow-down" style="background:#C8662B;width:24px;height:36px"></x-shape><p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">s1 = 02</p></div>
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">st2 · Split</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><x-shape kind="arrow-down" style="background:#C8662B;width:24px;height:36px"></x-shape><p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">pa = 02 · pb = 04</p></div>
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">st3 · Join a + b</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><x-shape kind="arrow-down" style="background:#C8662B;width:24px;height:36px"></x-shape><p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">s2 = 06</p></div>
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">st4 · Add +1</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><x-shape kind="arrow-down" style="background:#C8662B;width:24px;height:36px"></x-shape><p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;font-weight:600">O = 07 ✓ matches reference</p></div>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">examples/pipeline/prog.flx, port types abbreviated · I: 0 1 10 7f ff → O: 5 7 25 3 3 (hex)</p>
+<aside>The example uses several processes, internal channels and par, which runs statements in parallel. Split sends x and x+2 in parallel; Join receives both in parallel and adds them. The trace for input 1 is 1 -> 2 -> (2, 4) -> 6 -> 7, which is what both the interpreter and every gate-level simulation produce. The following slides follow this program through each compiler stage.</aside>
+</section>
+<section id="ex-core" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:32px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · SIMPLIFYING TO CORE IR</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Every control decision becomes a register the hardware reads</h2>
+<div style="display:flex;flex-direction:row;gap:40px;align-items:start">
+<div style="flex:1;display:flex;flex-direction:column;gap:12px">
+<p style="font-size:24px;color:#6A717B">Join, from flaxc --dump=core (abridged)</p>
+<div style="background:#15202B;padding:28px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.35;color:#E6E3DA">(process Join<br>&#160;(ports (in A 8) (in B 8) (out O 8))<br>&#160;(vars (a 8 0) (b 8 0))<br>&#160;(body<br>&#160;&#160;(seq<br>&#160;&#160;&#160;(<span style="color:#6CC4BE">par</span><br>&#160;&#160;&#160;&#160;(recv A a)<br>&#160;&#160;&#160;&#160;(recv B b))<br>&#160;&#160;&#160;(send O (+ a b)))))</p>
+</div>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:12px">
+<p style="font-size:24px;color:#6A717B">while (i &lt; 10) { i = i + 1; N ! i; }</p>
+<div style="background:#15202B;padding:28px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.35;color:#E6E3DA">(assign <span style="color:#F0A060">_c0</span> (&lt; i 10:4))<br>(<span style="color:#6CC4BE">whilec</span> <span style="color:#F0A060">_c0</span><br>&#160;(seq<br>&#160;&#160;(assign <span style="color:#F0A060">_t1</span> (+ i 1:4))<br>&#160;&#160;(assign i <span style="color:#F0A060">_t1</span>)<br>&#160;&#160;(send N i)<br>&#160;&#160;(assign <span style="color:#F0A060">_c0</span> (&lt; i 10:4))))</p>
+</div>
+<p style="font-size:24px;line-height:1.4;color:#4A5260"><span style="color:#B85A1E">_c0</span>: loop condition, re-evaluated as the last action. <span style="color:#B85A1E">_t1</span>: a register can’t be read and written by one action.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Core IR, the internal form, has 8 node types: Skip · Assign · Send · Recv · Seq · Par · Case · WhileC · docs/04-lowering.md</p>
+<aside>Core IR has eight node types, and each maps one-to-one onto a hardware template. if becomes an assignment of all its conditions into a select register, followed by a Case; while becomes an assignment to a condition register followed by WhileC, with the condition recomputed at the end of every pass so the loop control only reads a settled value. The dump has an exact text format, and tests compare it byte for byte with saved output. The right-hand example is from count10. After this step, a loop body with no send or receive is rejected (E018), because nothing would pace the loop and its template would oscillate on its own.</aside>
+</section>
+<section id="ex-datapath" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:36px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · EXPRESSIONS AND DATA</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">a + b becomes a graph of ANDs and NOTs, with two wires per bit</h2>
+<div style="display:flex;flex-direction:row;gap:48px;align-items:start">
+<div style="width:560px;display:flex;flex-direction:column;gap:16px">
+<h3 style="font-size:32px;font-weight:600">Two wires per bit (dual-rail)</h3>
+<table style="font-size:26px;color:#15202B">
+<tr><th style="width:18%;text-align:center">t</th><th style="width:18%;text-align:center">f</th><th style="width:64%;text-align:left">meaning</th></tr>
+<tr><td style="text-align:center">0</td><td style="text-align:center">0</td><td>neutral, no value yet</td></tr>
+<tr><td style="text-align:center">1</td><td style="text-align:center">0</td><td>valid 1</td></tr>
+<tr><td style="text-align:center">0</td><td style="text-align:center">1</td><td>valid 0</td></tr>
+<tr><td style="text-align:center">1</td><td style="text-align:center">1</td><td>illegal, monitor flags it</td></tr>
+</table>
+<p style="font-size:24px;line-height:1.4;color:#4A5260">The receiver can tell from the data wires alone when a value has arrived. That check replaces the clock.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:12px;background:#FCFBF8;padding:32px;border:1px solid #DEDBD2;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#0E6E6B">dr · default</h3>
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">n.t = AND2(x.t, y.t)&#160;&#160;n.f = OR2(x.f, y.f)</p>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">2 gates per AND node. One timing assumption (TA4): a gate change no output saw must settle before that logic runs again.</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:12px;background:#FCFBF8;padding:32px;border:1px solid #DEDBD2;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#B85A1E">dims · --eval-style dims</h3>
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#15202B">4 × C-element + OR3 per AND node</p>
+<p style="font-size:26px;line-height:1.4;color:#4A5260">Waits for every input, so it does not need TA4. Roughly 5–8× the gates per node.</p>
+</div>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">AND nodes per process: Add 27 · Split 23 · Join 64 (ripple-carry adders) · docs/05-datapath.md</p>
+<aside>Each assignment and each data send gets its own block of logic, built as an AND-inverter graph: 2-input ANDs where any connection can be inverted. Inverting is free with two wires per bit: it just swaps t and f. Adders are ripple-carry, multipliers shift-and-add, and comparisons use a subtractor's carry. Nothing is shared between blocks because two blocks never run at once. Each register bit is one set-reset latch (AL_SRL), and multiple writers are combined with OR gates; the pipeline's 40 register bits give its 40 SRL cells.</aside>
+</section>
+<section id="ex-control" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:36px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · CONTROL TEMPLATES</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Each Core IR node becomes one block with a request/acknowledge handshake</h2>
+<div style="display:flex;flex-direction:row;gap:56px;align-items:start">
+<div style="width:620px;display:flex;flex-direction:column;gap:14px">
+<p style="font-size:24px;color:#6A717B">Join’s control tree</p>
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">LOOP · restart when idle</p>
+<div style="display:flex;flex-direction:column;gap:14px;border-left:3px solid #C8662B;padding:0 0 0 32px">
+<p style="font-size:26px;font-weight:600;color:#F5F4EF;background:#15202B;padding:10px 24px;border-radius:10px">Seq · one after another</p>
+<div style="display:flex;flex-direction:column;gap:14px;border-left:3px solid #C8662B;padding:0 0 0 32px">
+<p style="font-size:26px;font-weight:600;color:#15202B;background:#CDE7E4;padding:10px 24px;border-radius:10px">1 · Par · wait for both</p>
+<div style="display:flex;flex-direction:column;gap:14px;border-left:3px solid #C8662B;padding:0 0 0 32px">
+<p style="font-size:26px;color:#15202B;background:#FCFBF8;border:1px solid #DEDBD2;padding:10px 24px;border-radius:10px">Recv A → a</p>
+<p style="font-size:26px;color:#15202B;background:#FCFBF8;border:1px solid #DEDBD2;padding:10px 24px;border-radius:10px">Recv B → b</p>
+</div>
+<p style="font-size:26px;font-weight:600;color:#15202B;background:#CDE7E4;padding:10px 24px;border-radius:10px">2 · Send O ← a + b</p>
+</div>
+</div>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:20px">
+<p style="font-size:26px;line-height:1.4;color:#15202B"><b>4-phase handshake:</b> request rises → work → acknowledge rises → request falls → reset → acknowledge falls. Delays never matter.</p>
+<table style="font-size:24px;color:#15202B">
+<tr><th style="width:22%;text-align:left">Node</th><th style="width:78%;text-align:left">Template</th></tr>
+<tr><td>Seq</td><td>runs children in order; 1 C-element + 3 gates per step</td></tr>
+<tr><td>Par</td><td>starts all children; C-elements wait until all finish</td></tr>
+<tr><td>Case</td><td>starts only the chosen branch, passes its finish back</td></tr>
+<tr><td>WhileC</td><td>runs the body once per pass while the condition holds</td></tr>
+<tr><td>Select</td><td>tree of mutexes picks one input when several arrive</td></tr>
+</table>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Ordering rule (spec 9.0): deliberate inverter pairs prevent 3 glitches; cell mapping must keep them · docs/06-control.md</p>
+<aside>Every block has one activation port: a request (P.r) from its parent and an acknowledge (P.a) back. Each statement finishes a full 4-phase handshake before the next starts, so sharing one register per variable, OR-ing its writers together, and using a channel from several places are all safe. The LOOP template restarts the body whenever the previous pass has fully reset. Three templates feed a signal and its own inverse into one gate, which can cause a brief false pulse (a glitch). Random-delay simulation found these before the compiler existed, and the fix is to derive the later signal from the earlier one.</aside>
+</section>
+<section id="ex-netlist" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:36px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · NETLIST AND VERILOG</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Out comes gate-by-gate Verilog using 8 generic cell types</h2>
+<div style="display:flex;flex-direction:row;gap:48px;align-items:start">
+<div style="width:1000px;display:flex;flex-direction:column;gap:16px">
+<div style="background:#15202B;padding:28px;border-radius:12px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;line-height:1.4;color:#E6E3DA"><span style="color:#7E8A96">// flx_Add: loop and first sequencer</span><br>AL_NOR2 u0 (.A(n16), .B(rst), .Y(n17));<br>AL_INV&#160; u1 (.A(n19), .Y(n20));<br>AL_INV&#160; u2 (.A(n20), .Y(n21));<br>AL_C2&#160;&#160; u3 (.A(n17), .B(n21), .RST(rst), .Y(n22));<br><br><span style="color:#7E8A96">// top: only wires and instances</span><br>flx_Add&#160;&#160; i_st1 (.I_t(I_t), .I_f(I_f), .I_a(I_a), …);<br>flx_Split i_st2 (.I_t(ch_s1_t), …);<br>flx_Join&#160; i_st3 (.A_t(ch_pa_t), .B_t(ch_pb_t), …);<br>flx_Add&#160;&#160; i_st4 (.I_t(ch_s2_t), …, .O_t(O_t));</p>
+</div>
+<p style="font-size:24px;line-height:1.4;color:#4A5260">Also written: al_cells.v (random-delay models), tb_Pipeline.v (test harness and signaling monitors), Pipeline.stats.json, .dot diagrams.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:14px">
+<p style="font-size:24px;color:#6A717B">Pipeline, dr style: 707 cells</p>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">AND2</p><div style="width:400px;height:32px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">333</p></div>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">OR2</p><div style="width:217px;height:32px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">181</p></div>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">C2</p><div style="width:150px;height:32px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">125</p></div>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">SRL</p><div style="width:48px;height:32px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">40</p></div>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">INV</p><div style="width:29px;height:32px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">24</p></div>
+<div style="display:flex;flex-direction:row;gap:16px;align-items:center"><p style="width:110px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px">NOR2</p><div style="width:5px;height:32px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">4</p></div>
+<p style="font-size:24px;line-height:1.4;color:#4A5260">Orange = cells that hold state (C-element, set-reset latch). No MUTEX2: the design has no select.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">examples/pipeline/out/dr/Pipeline.v (1,327 lines) · Pipeline.stats.json</p>
+<aside>One Verilog module per process, with ports named with _t, _f and _a suffixes for data channels: true wire, false wire, acknowledge. Internal wires and cells are numbered in a fixed build order, so output is byte-identical across runs. The top module contains only channel wires and instances. The circuit checker has already verified that each wire has one source, no input is unconnected, and every loop passes through a cell that holds state. The eight generic cells are AND2, OR2, NOR2, INV, C2, SRL, MUTEX2 and TIELO; --cellmap maps them onto a real library.</aside>
+</section>
+<section id="ex-results" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:36px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#0E6E6B;letter-spacing:2px">STAGE BY STAGE · WHAT IT COSTS</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Whole designs grow 1.0–1.9× under dims, not 5–8×</h2>
+<div style="display:flex;flex-direction:row;gap:32px;align-items:center">
+<div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:32px;height:24px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">dr (default)</p></div>
+<div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:32px;height:24px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">dims</p></div>
+<p style="font-size:24px;color:#6A717B">total cells across the whole design</p>
+</div>
+<div style="display:flex;flex-direction:column;gap:22px">
+<div style="display:flex;flex-direction:row;gap:24px;align-items:center"><p style="width:200px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px">merge2</p><div style="width:1180px;display:flex;flex-direction:column;gap:6px"><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:106px;height:28px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">213</p></div><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:106px;height:28px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">213</p></div></div><p style="font-size:28px;font-weight:600">1.00×</p></div>
+<div style="display:flex;flex-direction:row;gap:24px;align-items:center"><p style="width:200px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px">count10</p><div style="width:1180px;display:flex;flex-direction:column;gap:6px"><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:92px;height:28px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">185</p></div><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:126px;height:28px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">253</p></div></div><p style="font-size:28px;font-weight:600">1.37×</p></div>
+<div style="display:flex;flex-direction:row;gap:24px;align-items:center"><p style="width:200px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px">acc</p><div style="width:1180px;display:flex;flex-direction:column;gap:6px"><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:174px;height:28px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">350</p></div><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:301px;height:28px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">606</p></div></div><p style="font-size:28px;font-weight:600">1.73×</p></div>
+<div style="display:flex;flex-direction:row;gap:24px;align-items:center"><p style="width:200px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px">pipeline</p><div style="width:1180px;display:flex;flex-direction:column;gap:6px"><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:351px;height:28px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">707</p></div><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:631px;height:28px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">1,271</p></div></div><p style="font-size:28px;font-weight:600">1.80×</p></div>
+<div style="display:flex;flex-direction:row;gap:24px;align-items:center"><p style="width:200px;font-family:'JetBrains Mono', 'Courier New', monospace;font-size:26px">gcd</p><div style="width:1180px;display:flex;flex-direction:column;gap:6px"><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:526px;height:28px;background:#0E6E6B;border-radius:4px"></div><p style="font-size:24px">1,059</p></div><div style="display:flex;flex-direction:row;gap:12px;align-items:center"><div style="width:1000px;height:28px;background:#C8662B;border-radius:4px"></div><p style="font-size:24px">2,015</p></div></div><p style="font-size:28px;font-weight:600">1.90×</p></div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Measured with build/flaxc --eval-style dr|dims on examples/, 30 Oct 2026 · *.stats.json total_cells_flat</p>
+<aside>The 5 to 8 times figure is per AND node. Control, registers and channel logic are the same in both styles, so the whole-design ratio depends on how much arithmetic the design has. merge2 has no expression logic, so both styles produce identical circuits; gcd, with subtractors and compares in a loop, nearly doubles. On FlexIC every gate draws power even when idle, which is why dr is the default and dims is opt-in for when the TA4 assumption is not acceptable.</aside>
+</section>
+<section id="balsa-shared" data-transition="fade" style="background:#15202B;color:#F5F4EF;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#F0A060;letter-spacing:2px">COMPARISON · BALSA</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15;color:#F5F4EF">flaxc takes its compilation strategy from Balsa</h2>
+<p style="font-size:30px;line-height:1.4;color:#B8BEC4;width:1500px">Balsa (Bardsley and Edwards, Manchester), like Tangram before it, compiles each piece of a program straight into a matching circuit block. flaxc uses that strategy, with the process-and-channel behavior of the CHP language.</p>
+<div style="display:flex;flex-direction:row;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#6CC4BE">Direct translation</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">Each statement maps to a fixed handshake block. The circuit’s shape follows the program’s shape.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#6CC4BE">Handshakes to start work</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">A parent starts a child with a 4-phase request and waits for its acknowledge.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#6CC4BE">Transparent cost</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">A designer can predict size and behavior from source, and change the circuit by changing the program.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#9AA4AE">spec §1.3 and ref. 13: A. Bardsley, D. Edwards, “Balsa: an asynchronous hardware synthesis language”</p>
+<aside>The spec credits three sources: CHP from Martin's Yale ACT flow for how programs behave (processes, unbuffered channels, sequential and parallel steps, selection, loops); Tangram and Balsa for the direct statement-to-circuit compilation strategy; and Maelstrom for several refinements, such as splitting a random choice into an arbiter (a circuit that picks one winner) plus ordinary logic, and loops with a single condition register. Maelstrom's sequencer ring was rejected because it relies on bundled data and pulsed latches, which depend on timing.</aside>
+</section>
+<section id="balsa-table" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:36px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#B85A1E;letter-spacing:2px">COMPARISON · BALSA</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Same strategy, different targets and trade-offs</h2>
+<table style="font-size:24px;color:#15202B">
+<tr><th style="width:18%;text-align:left">Aspect</th><th style="width:41%;text-align:left">Balsa</th><th style="width:41%;text-align:left">flaxc</th></tr>
+<tr><td>Intermediate form</td><td>Breeze netlist of handshake components</td><td>Core IR (8 node types) + AND/NOT graph per expression</td></tr>
+<tr><td>Data signaling</td><td>bundled data (data wires + a timed ready wire); dual-rail or 1-of-4 options</td><td>dual-rail only: dr, or the stricter dims</td></tr>
+<tr><td>Language</td><td>procedures, arrays, records, enums, signed</td><td>uN and bool, processes and channels only</td></tr>
+<tr><td>Choice</td><td>arbitrate and select constructs</td><td>select only; cannot peek at a channel without waiting</td></tr>
+<tr><td>Target</td><td>standard CMOS cell libraries and FPGAs</td><td>8 generic cells → FlexIC (n-type IGZO transistors)</td></tr>
+<tr><td>Verification</td><td>handshake-level simulation (Breeze)</td><td>interpreter vs. random-delay gate-level sim</td></tr>
+<tr><td>Maturity</td><td>decades of use, fabricated chips</td><td>v0.1, 9 examples, no silicon yet</td></tr>
+</table>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Balsa column from the published Balsa literature; check against the current Balsa manual before citing</p>
+<aside>The Balsa column is summarised from the Balsa papers and manual as generally described, not from anything in this repository, so confirm details before quoting them. The flaxc column comes from the spec and the compiler. The biggest practical differences: Balsa's default is bundled data, which is smaller but needs matched delays; flaxc is dual-rail only because FlexIC has no published timing data. Balsa offers a much richer language; flaxc is deliberately minimal and lists every omitted feature in spec section 19.</aside>
+</section>
+<section id="balsa-why" data-transition="fade" style="background:#F5F4EF;color:#15202B;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#B85A1E;letter-spacing:2px">COMPARISON · BALSA</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15">Each difference traces back to a FlexIC constraint</h2>
+<div style="display:flex;flex-direction:column;gap:0px">
+<div style="display:flex;flex-direction:row;gap:40px;align-items:start;padding:24px 0;border-top:1px solid #DEDBD2">
+<p style="width:560px;font-size:28px;font-weight:600;color:#15202B">No published delay data</p>
+<x-shape kind="arrow-right" style="background:#C8662B;width:48px;height:28px"></x-shape>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#4A5260">Dual-rail only. Bundled data, Balsa’s smaller default, needs matched delays and safety margins for 15–21% device mismatch.</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:40px;align-items:start;padding:24px 0;border-top:1px solid #DEDBD2">
+<p style="width:560px;font-size:28px;font-weight:600;color:#15202B">~99% of power is static (drawn even when idle)</p>
+<x-shape kind="arrow-right" style="background:#C8662B;width:48px;height:28px"></x-shape>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#4A5260">More gates means more power. Cheap dr is the default; dims is opt-in.</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:40px;align-items:start;padding:24px 0;border-top:1px solid #DEDBD2">
+<p style="width:560px;font-size:28px;font-weight:600;color:#15202B">n-type transistors only; cell list not public</p>
+<x-shape kind="arrow-right" style="background:#C8662B;width:48px;height:28px"></x-shape>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#4A5260">Emit 8 abstract cells, then --cellmap and --decompose build C-elements from NAND/NOR-style gates.</p>
+</div>
+<div style="display:flex;flex-direction:row;gap:40px;align-items:start;padding:24px 0;border-top:1px solid #DEDBD2;border-bottom:1px solid #DEDBD2">
+<p style="width:560px;font-size:28px;font-weight:600;color:#15202B">Small designs, 1k–20k gates</p>
+<x-shape kind="arrow-right" style="background:#C8662B;width:48px;height:28px"></x-shape>
+<p style="flex:1;font-size:28px;line-height:1.35;color:#4A5260">A small language on purpose, so any design without select can be checked exactly against the interpreter.</p>
+</div>
+</div>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#6A717B">Design decisions D1, D2, D5, D7 · spec §1.2, §2</p>
+<aside>Balsa targets standard CMOS, where bundled data is attractive and timing data exists. FlexIC uses only n-type IGZO transistors with resistors as pull-ups, so power is almost all static and every extra gate costs. Those facts, plus the lack of public timing data and cell lists, drive each departure from Balsa. If FlexIC timing data becomes available, bundled data is the main v2 candidate, which would move flaxc closer to Balsa's default.</aside>
+</section>
+<section id="next" data-transition="fade" style="background:#15202B;color:#F5F4EF;font-family:'IBM Plex Sans', Arial, sans-serif;padding:128px 128px 160px;display:flex;flex-direction:column;gap:40px">
+<p style="font-family:'JetBrains Mono', 'Courier New', monospace;font-size:24px;color:#6CC4BE;letter-spacing:2px">NEXT STEPS</p>
+<h2 style="font-size:64px;font-weight:600;line-height:1.15;color:#F5F4EF">The compiler works; building real chips is the open question</h2>
+<div style="display:flex;flex-direction:row;gap:32px">
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#F0A060">Main risk</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">A mutex that settles cleanly when two requests tie, and a C-element, in FlexIC transistors. None has been published.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#6CC4BE">Next decision</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">Simulate the C-element and mutex at transistor level (SPICE), or map flaxc cells onto the real Gen 3 design kit.</p>
+</div>
+<div style="flex:1;display:flex;flex-direction:column;gap:16px;background:#1E2B38;padding:40px;border-radius:16px">
+<h3 style="font-size:32px;font-weight:600;color:#6CC4BE">Not yet simulated</h3>
+<p style="font-size:26px;line-height:1.4;color:#D9D6CC">select with 5+ branches, multiplication at gate level, realistic slow signal edges.</p>
+</div>
+</div>
+<p style="font-size:28px;line-height:1.4;color:#B8BEC4;width:1500px">v2 candidate: bundled data with matched delays, about 2× smaller, once FlexIC timing data exists.</p>
+<p style="position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#9AA4AE">AGENTS.log.md · spec §19–20</p>
+<aside>Status as of 30 October 2026: flaxc v0.1 builds and passes all validation. The open items come from the agent log and the spec's risks section. The mutex is the one cell that needs analog design care, because two requests arriving together can leave it briefly undecided (metastability). So select is the construct to avoid until a proven mutex exists in the target library.</aside>
+</section>
+</div>
+<div id="bar"></div>
+<div id="notes"></div>
+<script>
+// Keys: arrows/space/PageUp/PageDown move, Home/End jump, n toggles notes, f toggles fullscreen.
+const slides = [...document.querySelectorAll('#stage > section')];
+const stage = document.getElementById('stage'), bar = document.getElementById('bar'), notes = document.getElementById('notes');
+let cur = 0;
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  stage.style.transform = `scale(${s}) translate(-50%, -50%)`;
+}
+function show(i) {
+  cur = Math.max(0, Math.min(slides.length - 1, i));
+  slides.forEach((el, k) => el.classList.toggle('on', k === cur));
+  bar.textContent = `${cur + 1} / ${slides.length}`;
+  const a = slides[cur].querySelector('aside');
+  notes.textContent = a ? a.textContent : '';
+  history.replaceState(null, '', `#slide-${cur + 1}`);
+}
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+  else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) { e.preventDefault(); show(cur - 1); }
+  else if (e.key === 'Home') show(0);
+  else if (e.key === 'End') show(slides.length - 1);
+  else if (e.key === 'n') notes.classList.toggle('on');
+  else if (e.key === 'f') document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+addEventListener('click', e => show(cur + (e.clientX < innerWidth / 3 ? -1 : 1)));
+addEventListener('resize', fit);
+addEventListener('hashchange', () => show((parseInt(location.hash.slice(7)) || 1) - 1));
+fit();
+show((parseInt(location.hash.slice(7)) || 1) - 1);
+</script>
+</body>
+</html>

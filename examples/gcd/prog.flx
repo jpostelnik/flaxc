@@ -1,0 +1,16 @@
+// gcd: Euclid's algorithm (spec 4.10). Exercises par, while and if/else.
+process Gcd(in A: chan<u8>, in B: chan<u8>, out O: chan<u8>) {
+  var x: u8;
+  var y: u8;
+  loop {
+    par { A ? x; B ? y; }
+    while (x != y) {
+      if (x > y) { x = x - y; } else { y = y - x; }
+    }
+    O ! x;
+  }
+}
+
+top GcdTop(in A: chan<u8>, in B: chan<u8>, out O: chan<u8>) {
+  inst g = Gcd(A, B, O);
+}

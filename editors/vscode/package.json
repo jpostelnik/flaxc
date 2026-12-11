@@ -1,0 +1,52 @@
+{
+  "name": "flax-lang",
+  "displayName": "Flax (flaxc)",
+  "description": "Syntax highlighting and flaxc diagnostics for Flax (.flx) asynchronous HLS files",
+  "version": "0.1.0",
+  "publisher": "async-hls",
+  "license": "MIT",
+  "engines": { "vscode": "^1.60.0" },
+  "categories": ["Programming Languages", "Linters"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "flax",
+        "aliases": ["Flax", "flax"],
+        "extensions": [".flx"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "flax",
+        "scopeName": "source.flax",
+        "path": "./syntaxes/flx.tmLanguage.json"
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "flaxc",
+        "owner": "flax",
+        "fileLocation": ["autoDetect", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+): (error|warning): (.*) \\[([EW]\\d+)\\]$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5,
+          "code": 6
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "flaxc",
+        "required": [],
+        "properties": {
+          "file": { "type": "string", "description": "The .flx file to lint (default: the active file)" }
+        }
+      }
+    ]
+  }
+}

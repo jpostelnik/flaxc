@@ -1,0 +1,14 @@
+// acc: running sum (spec 4.10). Exercises a self-referencing assignment.
+process Acc(in X: chan<u8>, out S: chan<u8>) {
+  var a: u8 = 0;
+  var x: u8;
+  loop {
+    X ? x;
+    a = a + x;
+    S ! a;
+  }
+}
+
+top AccTop(in X: chan<u8>, out S: chan<u8>) {
+  inst a = Acc(X, S);
+}
