@@ -74,6 +74,43 @@ module AL_NOR2(input A, input B, output reg Y);
   always @(A or B) begin activity = activity + 1; Y <= #d ~(A | B); end
 endmodule
 
+module AL_NAND2(input A, input B, output reg Y);
+  import flx_rng::*;
+  integer d;
+  initial begin d = randDelay(); Y = 1'bx; end
+  always @(A or B) begin activity = activity + 1; Y <= #d ~(A & B); end
+endmodule
+
+module AL_NAND3(input A, input B, input C, output reg Y);
+  import flx_rng::*;
+  integer d;
+  initial begin d = randDelay(); Y = 1'bx; end
+  always @(A or B or C) begin activity = activity + 1; Y <= #d ~(A & B & C); end
+endmodule
+
+module AL_NOR3(input A, input B, input C, output reg Y);
+  import flx_rng::*;
+  integer d;
+  initial begin d = randDelay(); Y = 1'bx; end
+  always @(A or B or C) begin activity = activity + 1; Y <= #d ~(A | B | C); end
+endmodule
+
+// And-or-invert: Y = ~((A1 & A2) | B).
+module AL_AOI21(input A1, input A2, input B, output reg Y);
+  import flx_rng::*;
+  integer d;
+  initial begin d = randDelay(); Y = 1'bx; end
+  always @(A1 or A2 or B) begin activity = activity + 1; Y <= #d ~((A1 & A2) | B); end
+endmodule
+
+// And-or-invert: Y = ~((A1 & A2) | (B1 & B2)).
+module AL_AOI22(input A1, input A2, input B1, input B2, output reg Y);
+  import flx_rng::*;
+  integer d;
+  initial begin d = randDelay(); Y = 1'bx; end
+  always @(A1 or A2 or B1 or B2) begin activity = activity + 1; Y <= #d ~((A1 & A2) | (B1 & B2)); end
+endmodule
+
 // Muller C-element with asynchronous reset to 0.
 module AL_C2(input A, input B, input RST, output reg Y);
   import flx_rng::*;
@@ -87,6 +124,49 @@ module AL_C2(input A, input B, input RST, output reg Y);
     // otherwise hold
   end
   always @(q) begin activity = activity + 1; Y <= #d q; end
+endmodule
+
+// 3-input Muller C-element with asynchronous reset to 0.
+module AL_C3(input A, input B, input C, input RST, output reg Y);
+  import flx_rng::*;
+  integer d;
+  reg q;
+  initial begin d = randDelay(); Y = 1'bx; q = 1'bx; end
+  always @(A or B or C or RST) begin
+    if (RST === 1'b1) q = 1'b0;
+    else if (A === 1'b1 && B === 1'b1 && C === 1'b1) q = 1'b1;
+    else if (A === 1'b0 && B === 1'b0 && C === 1'b0) q = 1'b0;
+    // otherwise hold
+  end
+  always @(q) begin activity = activity + 1; Y <= #d q; end
+endmodule
+
+// Asymmetric C-element: Y rises when A and B are both 1 and falls when B
+// falls, whatever A does. YN is the complement and switches first. No reset:
+// B is a channel rail, which is 0 during reset.
+module AL_AC2(input A, input B, output reg Y, output reg YN);
+  import flx_rng::*;
+  integer d, dy;
+  reg q;
+  initial begin d = randDelay(); dy = randDelay(); Y = 1'bx; YN = 1'bx; q = 1'bx; end
+  always @(A or B) begin
+    if (B === 1'b0) q = 1'b0;
+    else if (A === 1'b1 && B === 1'b1) q = 1'b1;
+    // otherwise hold
+  end
+  always @(q) begin activity = activity + 1; YN <= #d ~q; end
+  always @(YN) begin activity = activity + 1; Y <= #dy ~YN; end
+endmodule
+
+// Set/reset latch with active-low inputs: two cross-coupled NAND gates, each
+// with its own delay. SN and RN are never low together. RSTN is the inverted
+// reset; SN and RN are high while it is low.
+module AL_SRN #(parameter INIT = 0) (input SN, input RN, input RSTN, output reg Q, output reg QN);
+  import flx_rng::*;
+  integer dq, dqn;
+  initial begin dq = randDelay(); dqn = randDelay(); Q = 1'bx; QN = 1'bx; end
+  always @(SN or QN or RSTN) begin activity = activity + 1; Q <= #dq ~(SN & QN & (INIT ? RSTN : 1'b1)); end
+  always @(RN or Q or RSTN) begin activity = activity + 1; QN <= #dqn ~(RN & Q & (INIT ? 1'b1 : RSTN)); end
 endmodule
 
 // Reset-dominant set/reset latch. QN is the complement through its own
