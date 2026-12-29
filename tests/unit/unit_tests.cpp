@@ -3,6 +3,7 @@
 // Minimal self-contained harness: each TEST registers itself; CHECK records
 // a failure with file:line and continues; the process exits 1 if anything
 // failed. Run through ctest or directly: build/tests/unit_tests.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -20,7 +21,9 @@
 #include "lexer.h"
 #include "lower.h"
 #include "netlist.h"
+#include "opt.h"
 #include "parser.h"
+#include "railmap.h"
 #include "sema.h"
 #include "verilog.h"
 
@@ -286,6 +289,171 @@ TEST(core_lowering_rules) {
     CHECK(d.find("(whilec _c1") != std::string::npos);
 }
 
+TEST(core_skip_elision) {
+    // Skip children of Seq and Par are dropped (L1, L2); a Seq left with one
+    // child is replaced by it.
+    auto c = compile("process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; loop {\n"
+                     "  skip; A ? x; skip; par { skip; B ! x; } } }\n"
+                     "top T(in A: chan<u4>, out B: chan<u4>){inst p=P(A,B);}");
+    CHECK(c->lowered);
+    if (!c->lowered) return;
+    std::string d = core::dump(c->prog);
+    CHECK(d.find("(skip)") == std::string::npos);
+    CHECK(d.find("(par") == std::string::npos);
+    CHECK(d.find("(seq\n      (recv A x)\n      (send B x))") != std::string::npos);
+    if (d.find("(skip)") != std::string::npos || d.find("(par") != std::string::npos) std::printf("%s", d.c_str());
+}
+
+// ---- Core IR optimization (spec 5.6) ----------------------------------------
+
+std::string optimizedDump(const std::string& src) {
+    auto c = compile(src);
+    if (!c->lowered) return "COMPILE FAILED: " + codes(c->diag);
+    OptOptions oo; OptStats st;
+    optimizeProgram(c->prog, oo, st);
+    return core::dump(c->prog);
+}
+
+// No Assign may read its own target (spec 8.5); checked on optimized IR.
+bool selfReadFree(const core::Node& n) {
+    if (n.kind == core::Node::Kind::Assign) {
+        std::function<bool(const core::Expr&)> reads = [&](const core::Expr& e) {
+            if (e.kind == core::Expr::Kind::Var && e.name == n.var) return true;
+            for (const auto& a : e.args) if (reads(*a)) return true;
+            return false;
+        };
+        if (reads(*n.expr)) return false;
+    }
+    for (const auto& c : n.children) if (!selfReadFree(*c)) return false;
+    return true;
+}
+
+TEST(opt_copy_propagation_and_dead_code) {
+    // select payload copy: v disappears, the send reads the received temp
+    std::string d = optimizedDump(
+        "process M(in P: chan<u4>, in Q: chan<u4>, out R: chan<u5>) { var v: u4; loop { select {\n"
+        "  case P ? v: { R ! {u1(0), v}; } case Q ? v: { R ! {u1(1), v}; } } } }\n"
+        "top T(in P: chan<u4>, in Q: chan<u4>, out R: chan<u5>) { inst m = M(P, Q, R); }");
+    CHECK(d.find("(assign v") == std::string::npos);
+    CHECK(d.find("(v 4") == std::string::npos);
+    CHECK(d.find("(send R (concat 0:1 (slice _k1 5 2)))") != std::string::npos);
+    // receive into a never-read variable becomes a discarding receive
+    d = optimizedDump("process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; var y: u4; loop { A ? y; A ? x; B ! x; } }\n"
+                      "top T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }");
+    CHECK(d.find("(recv A)") != std::string::npos);
+    CHECK(d.find("(recv A x)") != std::string::npos);
+    // a loop-carried value is not dead: the accumulator keeps its copy-back
+    d = optimizedDump("process Acc(in X: chan<u8>, out S: chan<u8>) { var a: u8; var x: u8; loop { X ? x; a = a + x; S ! a; } }\n"
+                      "top T(in X: chan<u8>, out S: chan<u8>) { inst a = Acc(X, S); }");
+    CHECK(d.find("(assign a _t0)") != std::string::npos);
+    CHECK(d.find("(send S _t0)") != std::string::npos);
+    CHECK(d.find("(par\n        (assign a _t0)\n        (send S _t0))") != std::string::npos);
+}
+
+TEST(opt_constants) {
+    // c is never written, so it has no register: the branch must be decided at
+    // compile time. (Copy propagation used to leave a Case reading c itself,
+    // which crashed the netlist builder.)
+    const char* head = "process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; var c: u1 = 1; var k: u3 = 2; loop { A ? x; ";
+    const char* tail = " } }\ntop T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }";
+    std::string d = optimizedDump(std::string(head) + "if (c) { B ! x; } else { B ! 0; }" + tail);
+    CHECK(d.find("(case") == std::string::npos);
+    CHECK(d.find("(send B x)") != std::string::npos);
+    CHECK(d.find("(send B 0:4)") == std::string::npos);
+    CHECK(d.find("(vars (x 4 0))") != std::string::npos);
+    // a one-hot chain, and an expression that folds to a constant
+    d = optimizedDump(std::string(head) + "if (k == 1) { B ! 1; } elif (k == 2) { B ! x + (u4(k) - 2); } else { B ! 3; }" + tail);
+    CHECK(d.find("(case") == std::string::npos);
+    CHECK(d.find("(send B 1:4)") == std::string::npos);
+    CHECK(d.find("(send B 3:4)") == std::string::npos);
+    auto c = compile(std::string(head) + "if (c) { B ! x; } elif (k == x[2:0]) { B ! 0; }" + tail);
+    CHECK(c->lowered);
+    if (!c->lowered) return;
+    OptOptions oo; OptStats st;
+    optimizeProgram(c->prog, oo, st);
+    BuildOptions bo; BuildStats bs;
+    checkNetlist(buildNetlist(c->prog, bo, bs));
+}
+
+TEST(opt_keeps_channel_order) {
+    // two channel actions are never put in one par
+    std::string d = optimizedDump("process P(in A: chan<u4>, in B: chan<u4>, out C: chan<u4>) { var x: u4; var y: u4;\n"
+                                  "  loop { A ? x; B ? y; C ! x + y; } }\n"
+                                  "top T(in A: chan<u4>, in B: chan<u4>, out C: chan<u4>) { inst p = P(A, B, C); }");
+    CHECK(d.find("(par") == std::string::npos);
+}
+
+// True if some par holds a loop in one branch and a channel action in another.
+bool parMixesLoopAndComm(const core::Node& n) {
+    using K = core::Node::Kind;
+    std::function<bool(const core::Node&, bool)> has = [&](const core::Node& m, bool loop) {
+        if (loop ? m.kind == K::WhileC : (m.kind == K::Send || m.kind == K::Recv)) return true;
+        for (const auto& c : m.children) if (has(*c, loop)) return true;
+        return false;
+    };
+    if (n.kind == K::Par)
+        for (const auto& a : n.children)
+            for (const auto& b : n.children)
+                if (a != b && has(*a, true) && has(*b, false)) return true;
+    for (const auto& c : n.children) if (parMixesLoopAndComm(*c)) return true;
+    return false;
+}
+
+TEST(opt_keeps_channel_actions_behind_loops) {
+    // A loop may never end, so a channel action after it must not start early.
+    const char* bodies[] = {
+        "A ? x; while (x == 3) { skip; } B ! x;",              // send after a loop
+        "A ? x; if (x == 3) { while (true) { skip; } } B ! x;",  // loop inside an if (error trap)
+        "A ? x; while (x == 3) { skip; } y = x + 1; B ! x; B ! y;",  // assignment in between
+        "A ? x; while (x == 3) { skip; } A ? y; B ! y;",       // receive after a loop
+        "A ? x; B ! x; while (x == 3) { skip; }",              // send before a loop
+    };
+    for (const char* body : bodies) {
+        auto c = compile(std::string("process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; var y: u4; loop { ") + body +
+                         " } }\ntop T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }");
+        CHECK(c->lowered);
+        if (!c->lowered) { std::printf("    %s: %s\n", body, codes(c->diag).c_str()); continue; }
+        OptOptions oo; OptStats st;
+        optimizeProgram(c->prog, oo, st);
+        for (const auto& p : c->prog.procs) {
+            bool mixed = parMixesLoopAndComm(*p.body);
+            CHECK(!mixed);
+            if (mixed) std::printf("    %s\n%s", body, core::dump(c->prog).c_str());
+        }
+    }
+    // Assignments may still run beside a loop.
+    std::string d = optimizedDump(
+        "process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; var y: u4; loop { A ? x; A ? y; while (x != 0) { x = x - 1; } y = y + 1; B ! y; } }\n"
+        "top T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }");
+    CHECK(d.find("(par\n        (whilec") != std::string::npos);
+}
+
+TEST(opt_never_reads_and_writes_one_register) {
+    const char* progs[] = {
+        "process P(in A: chan<u8>, out B: chan<u8>) { var x: u8; var y: u8; loop { A ? x; y = x; x = y + 1; y = x; B ! y; } }\n"
+        "top T(in A: chan<u8>, out B: chan<u8>) { inst p = P(A, B); }",
+        "process P(in A: chan<u8>, out B: chan<u8>) { var x: u8; var t: u8; loop { A ? x; t = x; x = t + x; B ! x; t = x; } }\n"
+        "top T(in A: chan<u8>, out B: chan<u8>) { inst p = P(A, B); }",
+        "process P(in A: chan<u8>, out B: chan<u8>) { var x: u8; var y: u8; loop { A ? x; while (x != 0) { y = x; x = y - 1; B ! y; } } }\n"
+        "top T(in A: chan<u8>, out B: chan<u8>) { inst p = P(A, B); }",
+    };
+    for (const char* src : progs) {
+        auto c = compile(src);
+        CHECK(c->lowered);
+        if (!c->lowered) continue;
+        OptOptions oo; OptStats st;
+        optimizeProgram(c->prog, oo, st);
+        for (const auto& p : c->prog.procs) {
+            CHECK(selfReadFree(*p.body));
+            if (!selfReadFree(*p.body)) std::printf("%s", core::dump(c->prog).c_str());
+        }
+        BuildOptions bo; BuildStats bs;
+        bool built = true;
+        try { Netlist nl = buildNetlist(c->prog, bo, bs); checkNetlist(nl); } catch (const InternalError& e) { built = false; std::printf("    %s\n", e.message.c_str()); }
+        CHECK(built);
+    }
+}
+
 // ---- AIG (T-AIG) ------------------------------------------------------------
 
 uint64_t evalRef(const std::string& op, uint64_t a, uint64_t b, int w) {
@@ -373,7 +541,146 @@ TEST(aig_unary_and_wiring) {
     }
 }
 
+// ---- dual-rail mapping (spec 8.3) -------------------------------------------
+
+// Evaluates mapped gates on concrete inputs and compares every gate with the
+// AIG node it stands for. Also checks the rules that keep a site glitch-free.
+void checkRailMap(const Aig& aig, bool wantLow, std::mt19937_64& rng) {
+    RailMapOptions mo; mo.wantLow = wantLow;
+    std::vector<RailGate> gates = mapRails(aig, mo);
+    std::vector<bool> built(aig.nodeCount(), false);
+    bool ordered = true, muxHigh = true, gatedFirst = true, steady = true;
+    // Nodes that change when a register does, even after the outputs reset:
+    // they must not be the deciding operand of an And2 or Mux2.
+    std::vector<bool> flips(aig.nodeCount(), false);
+    for (int n = 0; n < aig.nodeCount(); ++n) built[n] = n == 0 || aig.node(n).isInput;
+    for (const RailGate& g : gates) {
+        for (int i = 0; i < g.arity(); ++i) ordered = ordered && g.in[i].node != 0 && built[g.in[i].node];
+        built[g.root] = true;
+        for (int i = 0; i < g.arity(); ++i)
+            if (flips[g.in[i].node] || (aig.node(g.in[i].node).isInput && g.ungated(i))) flips[g.root] = true;
+        if (g.kind != RailGate::Kind::Xor2 && flips[g.in[0].node]) steady = false;
+        if (g.kind == RailGate::Kind::Mux2 && g.low) muxHigh = false;
+        if (g.ungated(0) || (g.kind == RailGate::Kind::Xor2 && g.low && g.ungated(1))) gatedFirst = false;
+    }
+    CHECK(ordered);
+    CHECK(muxHigh);
+    CHECK(gatedFirst);
+    CHECK(steady);
+    for (const Edge& e : aig.outputs()) CHECK(built[e.node]);
+    int bad = 0;
+    for (int round = 0; round < 200; ++round) {
+        std::vector<int> want(aig.nodeCount(), 0), got(aig.nodeCount(), 0);
+        for (int n = 1; n < aig.nodeCount(); ++n) {
+            const auto& nd = aig.node(n);
+            want[n] = nd.isInput ? (int)(rng() & 1) : ((want[nd.a.node] ^ nd.a.neg) & (want[nd.b.node] ^ nd.b.neg));
+            if (nd.isInput) got[n] = want[n];
+        }
+        for (const RailGate& g : gates) {
+            auto v = [&](int i) { return got[g.in[i].node] ^ (int)g.in[i].neg; };
+            switch (g.kind) {
+            case RailGate::Kind::And2: got[g.root] = v(0) & v(1); break;
+            case RailGate::Kind::Xor2: got[g.root] = v(0) ^ v(1); break;
+            case RailGate::Kind::Mux2: got[g.root] = v(0) ? v(1) : v(2); break;
+            }
+            if (got[g.root] != want[g.root]) ++bad;
+        }
+    }
+    CHECK_EQ(bad, 0);
+}
+
+TEST(rail_map) {
+    std::mt19937_64 rng(7);
+    for (const char* op : {"+", "-", "*", "&", "^", "==", "<", ">="}) {
+        core::Process proc;
+        proc.vars.push_back({"a", 8, 0});
+        proc.vars.push_back({"b", 8, 0});
+        core::Expr e; e.kind = core::Expr::Kind::Binary; e.op = op;
+        e.width = std::string(op).find_first_of("=<>") != std::string::npos ? 1 : 8;
+        for (const char* n : {"a", "b"}) {
+            auto v = std::make_unique<core::Expr>(); v->kind = core::Expr::Kind::Var; v->name = n; v->width = 8;
+            e.args.push_back(std::move(v));
+        }
+        Aig aig = buildAig(e, proc);
+        for (bool low : {false, true}) checkRailMap(aig, low, rng);
+        if (std::string(op) == "+") {
+            // 8-bit adder: 15 XORs, 6 carry multiplexers and one AND, not 60-odd ANDs
+            int kinds[3] = {0, 0, 0};
+            for (const RailGate& g : mapRails(aig, RailMapOptions{})) ++kinds[(int)g.kind];
+            CHECK_EQ(kinds[(int)RailGate::Kind::Xor2], 15);
+            CHECK_EQ(kinds[(int)RailGate::Kind::Mux2], 6);
+            CHECK_EQ(kinds[(int)RailGate::Kind::And2], 1);
+        }
+    }
+}
+
 // ---- netlist determinism and checker (T-DET, T-CHECK) ----------------------
+
+TEST(netlist_shares_sites_and_sequencers) {
+    auto build = [](const std::string& body) {
+        auto c = compile("process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; loop { " + body + " } }\n"
+                         "top T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }");
+        BuildOptions bo; BuildStats st;
+        if (!c->lowered) { CHECK(c->lowered); return std::make_pair(0, 0); }
+        Netlist nl = buildNetlist(c->prog, bo, st);
+        checkNetlist(nl);
+        int sequencers = 0;
+        for (const Cell& k : nl.modules[0].cells)
+            if (k.type == CellType::C2 && k.origin.find(" seq") == k.origin.rfind(" seq") &&
+                k.origin.find("body seq") == 0 && k.origin.find(' ', 5) == std::string::npos) ++sequencers;
+        return std::make_pair(st.modules["flx_P"].expressionSites, sequencers);
+    };
+    // n statements need n - 1 sequencer elements
+    CHECK_EQ(build("A ? x; B ! x;").second, 1);
+    CHECK_EQ(build("A ? x; B ! x; B ! ~x;").second, 2);
+    // every gate has a reader (a == b == 0 needs only one rail of some bits)
+    {
+        auto c = compile("process P(in A: chan<u8>, out B: chan<u1>) { var x: u8; loop { A ? x; while (x != 0) { x = x - 3; } B ! x == 7; } }\n"
+                         "top T(in A: chan<u8>, out B: chan<u1>) { inst p = P(A, B); }");
+        CHECK(c->lowered);
+        BuildOptions bo; BuildStats st;
+        Netlist nl = buildNetlist(c->prog, bo, st);
+        const Module& m = nl.modules[0];
+        std::vector<bool> read(m.nets.size(), false);
+        for (const Net& n : m.nets) if (n.isPortBit) read[n.id] = true;
+        for (const auto& a : m.aliases) read[a.second] = true;
+        auto isOut = [](const Cell& k, const std::string& pin) { return std::find(k.outputPins.begin(), k.outputPins.end(), pin) != k.outputPins.end(); };
+        for (const Cell& k : m.cells) for (const auto& p : k.pins) if (!isOut(k, p.first)) read[p.second] = true;
+        int dead = 0;
+        for (const Cell& k : m.cells) {
+            bool used = false;
+            for (const auto& p : k.pins) if (isOut(k, p.first) && read[p.second]) used = true;
+            if (!used) ++dead;
+        }
+        CHECK_EQ(dead, 0);
+    }
+    // A receive gate stays up after its request falls, so its request input
+    // must itself be acknowledged: it has to feed a C-element as well. (With
+    // two receives sharing the gate, that input is the OR of their requests.)
+    for (const char* body : {"A ? x; B ! x;", "A ? x; B ! x; A ? x; B ! ~x;"}) {
+        auto c = compile("process P(in A: chan<u4>, out B: chan<u4>) { var x: u4; loop { " + std::string(body) + " } }\n"
+                         "top T(in A: chan<u4>, out B: chan<u4>) { inst p = P(A, B); }");
+        CHECK(c->lowered);
+        BuildOptions bo; BuildStats st;
+        Netlist nl = buildNetlist(c->prog, bo, st);
+        int gates = 0, unacknowledged = 0;
+        for (const Cell& k : nl.modules[0].cells) {
+            if (k.type != CellType::AC2) continue;
+            ++gates;
+            bool seen = false;
+            for (const Cell& e : nl.modules[0].cells)
+                if (e.type == CellType::C2 || e.type == CellType::C3)
+                    for (const auto& p : e.pins) if (p.first != "Y" && p.second == k.pins[0].second) seen = true;
+            if (!seen) ++unacknowledged;
+        }
+        CHECK_EQ(gates, 8);  // shared: 4 bits x 2 rails, once
+        CHECK_EQ(unacknowledged, 0);
+    }
+    // the same send twice is built once; a different one is not
+    CHECK_EQ(build("A ? x; B ! x + 1; A ? x; B ! x + 1;").first, 1);
+    CHECK_EQ(build("A ? x; B ! x + 1; A ? x; B ! x + 2;").first, 2);
+}
+
 
 TEST(netlist_deterministic_and_checked) {
     const char* src =

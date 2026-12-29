@@ -53,7 +53,7 @@ Outputs land in `examples/<name>/out/<style>/`:
 
 | File | What |
 |---|---|
-| `<Top>.v` | the generated netlist (structural Verilog over 8 abstract cells) |
+| `<Top>.v` | the generated netlist (structural Verilog over 16 abstract cells) |
 | `al_cells.v` | simulation models of those cells, with random delays |
 | `tb_<Top>.v` | testbench: drivers, receivers, protocol monitors |
 | `<Top>.stats.json` | cell counts per module |
@@ -120,7 +120,9 @@ termination (spec 16.2). The run prints `FLX-DONE` on success, and
 -o <dir>                 output directory
 --top <name>             choose the top when a file has several
 --eval-style dr|dims     datapath style: dr (default, smaller) or dims
-                         (strictly delay-insensitive, 5-8x more gates per node)
+                         (strictly delay-insensitive, 3-4x the area)
+-O0 | -O1                Core IR optimization level (default -O1;
+                         docs/04-lowering.md)
 --emit-tb                also write the testbench
 --emit-dot               also write Graphviz diagrams
 --cellmap <file>         map abstract cells to a real library (docs/09-cellmap.md)
@@ -164,7 +166,8 @@ output. See the README in each directory for installation.
 src/        compiler sources, one file per stage (see docs/01-overview.md)
 docs/       how each stage works
 examples/   validation designs with input vectors
-scripts/    run_examples.sh
+scripts/    run_examples.sh, fuzz.py (random programs), area_report.py,
+            perf_report.sh
 tests/      unit tests (ctest)
 ```
 

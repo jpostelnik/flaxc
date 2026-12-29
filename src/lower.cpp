@@ -180,11 +180,15 @@ private:
 
     // ---- statements ----
 
-    NodePtr lowerList(const std::vector<StmtPtr>& stmts) {
+    // Builds a Seq (or Par) from lowered children (L1, L2): nested Seqs are
+    // flattened into a Seq, and Skip children are dropped, since each would
+    // cost a sequencer stage (or a join input) and do nothing. No children
+    // left -> Skip; one -> that child.
+    NodePtr compose(Node::Kind kind, std::vector<NodePtr> in) {
         std::vector<NodePtr> kids;
-        for (const auto& s : stmts) {
-            NodePtr n = lowerStmt(*s);
-            if (n->kind == Node::Kind::Seq) {
+        for (auto& n : in) {
+            if (n->kind == Node::Kind::Skip) continue;
+            if (kind == Node::Kind::Seq && n->kind == Node::Kind::Seq) {
                 for (auto& c : n->children) kids.push_back(std::move(c));
             } else {
                 kids.push_back(std::move(n));
@@ -192,20 +196,22 @@ private:
         }
         if (kids.empty()) return mkSkip();
         if (kids.size() == 1) return std::move(kids[0]);
-        NodePtr seq = mkNode(Node::Kind::Seq);
-        seq->children = std::move(kids);
-        return seq;
+        NodePtr node = mkNode(kind);
+        node->children = std::move(kids);
+        return node;
+    }
+
+    NodePtr lowerList(const std::vector<StmtPtr>& stmts) {
+        std::vector<NodePtr> kids;
+        for (const auto& s : stmts) kids.push_back(lowerStmt(*s));
+        return compose(Node::Kind::Seq, std::move(kids));
     }
 
     NodePtr seqOf(NodePtr a, NodePtr b) {
-        NodePtr seq = mkNode(Node::Kind::Seq);
-        auto push = [&](NodePtr n) {
-            if (n->kind == Node::Kind::Seq) for (auto& c : n->children) seq->children.push_back(std::move(c));
-            else seq->children.push_back(std::move(n));
-        };
-        push(std::move(a));
-        push(std::move(b));
-        return seq;
+        std::vector<NodePtr> kids;
+        kids.push_back(std::move(a));
+        kids.push_back(std::move(b));
+        return compose(Node::Kind::Seq, std::move(kids));
     }
 
     NodePtr lowerStmt(const Stmt& s) {
@@ -213,11 +219,9 @@ private:
         case Stmt::Kind::Skip: return mkSkip();
         case Stmt::Kind::Block: return lowerList(s.stmts);        // L1
         case Stmt::Kind::Par: {                                   // L2
-            if (s.stmts.empty()) return mkSkip();
-            if (s.stmts.size() == 1) return lowerStmt(*s.stmts[0]);
-            NodePtr par = mkNode(Node::Kind::Par);
-            for (const auto& c : s.stmts) par->children.push_back(lowerStmt(*c));
-            return par;
+            std::vector<NodePtr> kids;
+            for (const auto& c : s.stmts) kids.push_back(lowerStmt(*c));
+            return compose(Node::Kind::Par, std::move(kids));
         }
         case Stmt::Kind::Assign: {                                // L3
             const VarDecl* v = findVar(p_, s.target);

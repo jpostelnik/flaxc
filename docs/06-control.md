@@ -15,8 +15,8 @@ matter.
 
 - **Seq**: a chain of sequencer elements (one C-element plus three gates
   each). Element k starts child k, waits for the child's full handshake,
-  then passes the token to element k+1. The last element's done is the
-  Seq's acknowledge.
+  then passes the token to element k+1. The last child needs no element:
+  nothing in the Seq waits for it, so its acknowledge is the Seq's.
 - **Par**: fan the request out; join the acknowledges with a C-element
   tree.
 - **Case**: AND the request with the selector register's bits so only the
@@ -26,8 +26,9 @@ matter.
 - **Actions**: Assign activates an expression site and a write port; Send
   activates a site whose outputs are the channel rails and waits for the
   channel acknowledge; Recv gates the incoming rails with its request
-  (C-elements) into a write port, and the write's completion is the
-  channel acknowledge.
+  into a write port, and the write's completion is the channel
+  acknowledge. The gate is an asymmetric C-element (`AL_AC2`): it rises
+  when request and rail are up and falls when the rail falls.
 - **LOOP / START**: `B.r = NOR(B.a, rst)` restarts the body whenever the
   previous iteration has fully reset. With an init block, a latch
   remembers that the init handshake finished.
@@ -60,7 +61,9 @@ One Verilog module per process (`flx_<Name>`), ports named `<C>_t`,
 `<C>_f`, `<C>_a` for data channels and `<C>_r`, `<C>_a` for dataless ones,
 plus `rst`. Internal nets are `n<N>`, cells `u<N>`, numbered in a fixed
 construction order (registers, validity detectors and arbiters, start/loop,
-control tree in pre-order, register cells, channel merges). The top module
+control tree in pre-order, expression sites, register cells, channel
+merges). Cells that cannot reach an output are then removed, which leaves
+gaps in the numbering. The top module
 contains only wires (`ch_<c>_*`) and instances (`i_<name>`).
 
 ## The checker (`netlist.cpp`)

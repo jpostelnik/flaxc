@@ -44,7 +44,9 @@ set_max_fanout    8   [current_design]
 # ---------------- break the cell-local loops ----------------
 # al_cells_g3sc.v names the gate that closes each storage loop:
 #   AL_C2  : c_fb/A2   (Y -> majority term)
+#   AL_C3, AL_AC2 : c_fb/A2   (same gate name, so the loop below covers them)
 #   AL_SRL : l_fb/A2   (Q -> hold term)
+#   AL_SRN : l_fb/A2   (Q -> QN gate)
 # Disabling exactly those input arcs leaves every forward arc timed. The
 # larger handshake rings (req -> ... -> ack -> req) remain combinational
 # loops by nature; the tools break those themselves and report it.

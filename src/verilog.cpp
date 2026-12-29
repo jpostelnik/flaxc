@@ -30,7 +30,7 @@ void emitProcessModule(std::ostringstream& o, const Module& m) {
         if (!n.isPortBit) o << "  wire " << n.name << ";\n";
     for (const auto& c : m.cells) {
         o << "  " << (c.type == CellType::Mapped ? c.mappedName : cellTypeName(c.type));
-        if (c.type == CellType::SRL) o << " #(.INIT(" << c.param << "))";
+        if (c.type == CellType::SRL || c.type == CellType::SRN) o << " #(.INIT(" << c.param << "))";
         o << " " << c.inst << " (";
         for (size_t i = 0; i < c.pins.size(); ++i)
             o << (i ? ", " : "") << "." << c.pins[i].first << "(" << m.nets[c.pins[i].second].name << ")";

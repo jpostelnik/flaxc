@@ -95,6 +95,9 @@ std::string emitTestbench(const Netlist& nl) {
     o << "  integer DMAX, quiet, timeout_, tmp, lastActivity;\n"
          "  string in_dir, out_dir;\n"
          "  time lastChange;\n"
+         "  // performance: time from reset release to the last output token\n"
+         "  time resetEnd = 0, lastOutput = 0;\n"
+         "  integer outTokens = 0;\n"
          "  initial begin\n"
          "    tmp = randDelay(); DMAX = dmax;\n"
          "    if (!$value$plusargs(\"flx_in=%s\", in_dir)) in_dir = \".\";\n"
@@ -104,6 +107,7 @@ std::string emitTestbench(const Netlist& nl) {
          "    rst = 1'b1;\n"
          "    #(100 * DMAX);\n"
          "    rst = 1'b0;\n"
+         "    resetEnd = $time;\n"
          "  end\n\n";
 
     // drivers
@@ -168,6 +172,7 @@ std::string emitTestbench(const Netlist& nl) {
         if (c.width > 0) o << "      $fwrite(fd, \"%0h\\n\", " << c.prefix << "_t);\n";
         else o << "      $fwrite(fd, \"-\\n\");\n";
         o << "      $fflush(fd);\n"
+             "      lastOutput = $time; outTokens = outTokens + 1;\n"
              "      " << c.prefix << "_a = 1'b1;\n"
              "      wait (" << allNeutral(c) << ");\n"
              "      #(randDelay());\n"
@@ -234,7 +239,8 @@ std::string emitTestbench(const Netlist& nl) {
          "      if ($time - lastChange >= quiet) begin\n";
     for (const auto& c : cs)
         if (c.isInput) o << "        $display(\"FLX-CONSUMED " << c.name << " %0d\", " << c.prefix << "_count);\n";
-    o << "        $display(\"FLX-DONE at %0t\", $time);\n"
+    o << "        $display(\"FLX-PERF outputs %0d last_output %0t\", outTokens, lastOutput - resetEnd);\n"
+         "        $display(\"FLX-DONE at %0t\", $time);\n"
          "        $finish;\n"
          "      end\n"
          "    end\n"

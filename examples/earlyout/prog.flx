@@ -1,0 +1,18 @@
+// earlyout: a comparison that is often decided by its top bits, sent together
+// with plain data. The output is then complete while the carry chain of the
+// lower bits is still rippling. If that late carry can still reach the output,
+// a rail pulses again after the handshake and the receiver sees a protocol
+// error. Evaluators built from plain AND/OR gates fail this way in about one
+// random-delay run in three (docs/05-datapath.md).
+process Early(in A: chan<u7>, in B: chan<u4>, out O: chan<u7>) {
+  var a: u7;
+  var b: u4;
+  loop {
+    par { A ? a; B ? b; }
+    O ! {(u6(1) ^ a[5:0]) <= u6(b), a[5:0]};
+  }
+}
+
+top EarlyOut(in A: chan<u7>, in B: chan<u4>, out O: chan<u7>) {
+  inst e = Early(A, B, O);
+}

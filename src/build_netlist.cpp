@@ -1,14 +1,18 @@
 // build_netlist.cpp -- Core IR to abstract-cell netlist (spec 7-12)
 //
-// This is a direct port of spec/validation/qdisim.py, the Python reference
-// that passed 600 random-delay simulations, with the hazard fixes of spec
-// 9.0 (inverter pairs in the S-element, START and ARBMERGE2) included.
+// The control and arbiter templates are a port of spec/validation/qdisim.py,
+// the Python reference that passed 600 random-delay simulations, with the
+// hazard fixes of spec 9.0 (inverter pairs in the S-element, START and
+// ARBMERGE2) included. The datapath has since been rebuilt around the cheap
+// FlexIC gates (NAND, NOR, AOI); docs/05-datapath.md explains it.
 //
 // Conventions inside the builder:
 //   * nets are ints; the special value ZERO (-1) is "constant 0, no net".
 //     Gates simplify constant-0 inputs per spec 8.7; a tie-low cell is only
 //     materialised when a 0 must reach a cell pin or an output port.
-//   * a dual-rail bit is a Rail {t, f}.
+//   * a dual-rail bit is a Rail {t, f}, active-high (0 when idle), or a
+//     PRail, which also records whether it is active-low (1 when idle). In
+//     both, ZERO means a rail that is never asserted.
 //   * every control component is built by ctl(node, r, a): it reads the
 //     request net r and must drive the pre-allocated acknowledge net a.
 #include "build_netlist.h"
@@ -18,6 +22,7 @@
 #include <set>
 
 #include "diag.h"
+#include "railmap.h"
 
 namespace flax {
 
@@ -28,8 +33,18 @@ using core::Node;
 const int ZERO = -1;
 
 struct Rail { int t = ZERO, f = ZERO; };
+struct PRail { int t = ZERO, f = ZERO; bool low = false; };
+struct Sig { int net = ZERO; bool low = false; };
 
-struct SendSite { int r, a; std::vector<Rail> rails; };
+// One action, or several identical ones (same target, same expression) that
+// share a circuit. They never run at the same time (spec 8.5, E015), so the
+// circuit is started by the OR of their requests, and each one takes its own
+// acknowledge.
+struct Site {
+    const Node* node = nullptr;
+    std::string origin;                       // path of the first use
+    std::vector<std::pair<int, int>> uses;    // (request, acknowledge) nets
+};
 
 struct ChanInfo {
     std::string name;
@@ -40,9 +55,9 @@ struct ChanInfo {
     int r = ZERO;            // dataless request
     int a = ZERO;            // acknowledge net
     int valid = -2;          // validity detector net; -2 = not built
-    std::vector<SendSite> sendSites;
+    std::vector<int> sends;                 // data send sites (indices into sites_)
+    std::vector<std::pair<int, int>> uses;  // (request, acknowledge) of every send
     std::vector<int> recvDone;
-    int sendCount = 0, recvCount = 0;
     bool inSelect = false;
 };
 
@@ -50,8 +65,10 @@ struct Reg {
     int width = 0;
     uint64_t reset = 0;
     bool written = false;
+    int nports = 0;                   // distinct write sites (pre-pass)
     std::vector<int> q, qn;
-    std::vector<std::vector<Rail>> wports;
+    std::vector<std::vector<PRail>> wports;
+    int done = ZERO;                  // shared write completion (spec 8.4)
 };
 
 struct Bundle {              // spec 11.1
@@ -72,8 +89,10 @@ public:
         allocRegisters();          // step 1
         buildArbiters();           // step 2
         buildStartLoop();          // step 3 (+4: the control tree is built inside)
-        finishRegisters();         // step 5
+        finishSites();             // step 5: expression sites and receives
+        finishRegisters();
         finishChannels();          // step 6
+        removeDead();
     }
 
 private:
@@ -87,7 +106,60 @@ private:
     std::map<std::string, Reg> regs_;
     std::map<std::string, ChanInfo> chans_;
     std::vector<std::string> chanOrder_;
-    std::map<std::string, int> writeCount_;
+    std::vector<Site> sites_;              // in control-tree order
+    std::map<std::string, int> siteIndex_;  // key (see siteKey) -> index into sites_
+    std::map<std::string, int> writeSites_;  // variable -> distinct write sites
+    std::set<std::string> unwritten_;       // variables without a register
+    std::map<int, int> inverse_;            // datapath nets known to be complements
+    int rstn_ = ZERO, tiehi_ = ZERO;
+
+    // Keeps only what can reach an output port: a gate pair is built for both
+    // rails, for example, even when just one of them has a reader. Nets and
+    // cells keep their names, so the numbering has gaps.
+    void removeDead() {
+        std::vector<std::vector<int>> feeds(m_.nets.size());  // net -> nets that drive it
+        for (const auto& a : m_.aliases) feeds[a.first].push_back(a.second);
+        auto isOut = [](const Cell& c, const std::string& pin) {
+            for (const auto& o : c.outputPins) if (o == pin) return true;
+            return false;
+        };
+        for (const Cell& c : m_.cells)
+            for (const auto& out : c.pins)
+                if (isOut(c, out.first))
+                    for (const auto& pin : c.pins) feeds[out.second].push_back(pin.second);  // other outputs too: they stay connected
+        std::vector<bool> live(m_.nets.size(), false);
+        std::vector<int> todo;
+        auto mark = [&](int n) { if (!live[n]) { live[n] = true; todo.push_back(n); } };
+        for (const Net& n : m_.nets) if (n.isPortBit) mark(n.id);
+        while (!todo.empty()) {
+            int n = todo.back();
+            todo.pop_back();
+            for (int f : feeds[n]) mark(f);
+        }
+
+        std::vector<int> id(m_.nets.size(), -1);
+        std::vector<Net> nets;
+        for (Net n : m_.nets) {
+            if (!live[n.id]) continue;
+            id[n.id] = (int)nets.size();
+            n.id = id[n.id];
+            nets.push_back(n);
+        }
+        std::vector<Cell> cells;
+        for (Cell& c : m_.cells) {
+            bool keep = false;
+            for (auto& pin : c.pins) if (isOut(c, pin.first) && live[pin.second]) keep = true;
+            if (!keep) continue;
+            for (auto& pin : c.pins) pin.second = id[pin.second];
+            cells.push_back(c);
+        }
+        std::vector<std::pair<int, int>> aliases;
+        for (const auto& a : m_.aliases) if (live[a.first]) aliases.push_back({id[a.first], id[a.second]});
+        for (auto& p : m_.ports) for (int& n : p.nets) n = id[n];
+        m_.nets = nets;
+        m_.cells = cells;
+        m_.aliases = aliases;
+    }
 
     // ---- nets and cells ----
     int newNet() { return m_.newNet("n" + std::to_string(netCounter_++)); }
@@ -122,6 +194,29 @@ private:
         if (a == ZERO || b == ZERO) { if (out != ZERO) alias(out, ZERO); return out != ZERO ? out : ZERO; }
         return cell(CellType::AND2, {{"A", a}, {"B", b}, {"Y", out != ZERO ? out : newNet()}}, {"Y"}, o);
     }
+    // Datapath inverter: one per net, and inverting twice gives the net back.
+    // Control and arbiter code uses inv(), whose pairs must stay (spec 9.0).
+    int dinv(int a, const std::string& o) {
+        if (a == ZERO) return ZERO;
+        auto it = inverse_.find(a);
+        if (it != inverse_.end()) return it->second;
+        int y = inv(a, o);
+        inverse_[a] = y;
+        inverse_[y] = a;
+        return y;
+    }
+    // The gates below are not used with constant inputs: a constant 1, which
+    // some would produce, cannot be expressed (there is no tie-high).
+    int gate(CellType t, std::vector<std::pair<std::string, int>> pins, const std::string& o) {
+        for (const auto& p : pins) if (p.second == ZERO) throw InternalError{std::string("netlist builder: ") + cellTypeName(t) + " with constant input"};
+        pins.push_back({"Y", newNet()});
+        return cell(t, std::move(pins), {"Y"}, o);
+    }
+    int nand2(int a, int b, const std::string& o) { return gate(CellType::NAND2, {{"A", a}, {"B", b}}, o); }
+    int nand3(int a, int b, int c, const std::string& o) { return gate(CellType::NAND3, {{"A", a}, {"B", b}, {"C", c}}, o); }
+    int nor3(int a, int b, int c, const std::string& o) { return gate(CellType::NOR3, {{"A", a}, {"B", b}, {"C", c}}, o); }
+    // Y = ~((A1 & A2) | B)
+    int aoi21(int a1, int a2, int b, const std::string& o) { return gate(CellType::AOI21, {{"A1", a1}, {"A2", a2}, {"B", b}}, o); }
     int or2(int a, int b, const std::string& o = "", int out = ZERO) {
         if (a == ZERO && b == ZERO) { if (out != ZERO) alias(out, ZERO); return out != ZERO ? out : ZERO; }
         if (a == ZERO || b == ZERO) { int s = a == ZERO ? b : a; if (out != ZERO) { alias(out, s); return out; } return s; }
@@ -136,11 +231,19 @@ private:
         }
         return cell(CellType::NOR2, {{"A", a}, {"B", b}, {"Y", out != ZERO ? out : newNet()}}, {"Y"}, o);
     }
+    // Y = ~((A1 & A2) | (B1 & B2))
+    int aoi22(int a1, int a2, int b1, int b2, const std::string& o) {
+        return gate(CellType::AOI22, {{"A1", a1}, {"A2", a2}, {"B1", b1}, {"B2", b2}}, o);
+    }
     // A C-element with a permanently-0 input never leaves 0 (its output
     // resets to 0 and both inputs are never 1), so it is constant 0.
     int c2(int a, int b, const std::string& o = "", int out = ZERO) {
         if (a == ZERO || b == ZERO) { if (out != ZERO) alias(out, ZERO); return out != ZERO ? out : ZERO; }
         return cell(CellType::C2, {{"A", a}, {"B", b}, {"RST", rst_}, {"Y", out != ZERO ? out : newNet()}}, {"Y"}, o);
+    }
+    int c3(int a, int b, int c, const std::string& o = "") {
+        if (a == ZERO || b == ZERO || c == ZERO) return ZERO;
+        return cell(CellType::C3, {{"A", a}, {"B", b}, {"C", c}, {"RST", rst_}, {"Y", newNet()}}, {"Y"}, o);
     }
     // SRL drives Q (and QN when qn != ZERO is requested).
     void srl(int S, int R, int init, int q, int qn, const std::string& o) {
@@ -148,6 +251,32 @@ private:
         c.pins = {{"S", materialize(S)}, {"R", materialize(R)}, {"RST", rst_}, {"Q", q}, {"QN", qn == ZERO ? newNet() : qn}};
         c.outputPins = {"Q", "QN"}; c.param = init; c.origin = o;
         m_.cells.push_back(c);
+    }
+    // Constant 1, for tying off an active-low latch input.
+    int tieHigh() {
+        if (tiehi_ == ZERO) tiehi_ = inv(materialize(ZERO), "tiehi");
+        return tiehi_;
+    }
+    // Latch with active-low inputs (cross-coupled NANDs).
+    void srn(int SN, int RN, int init, int q, int qn, const std::string& o) {
+        if (rstn_ == ZERO) rstn_ = inv(rst_, "rstn");
+        Cell c; c.type = CellType::SRN; c.inst = "u" + std::to_string(cellCounter_++);
+        c.pins = {{"SN", SN}, {"RN", RN}, {"RSTN", rstn_}, {"Q", q}, {"QN", qn}};
+        c.outputPins = {"Q", "QN"}; c.param = init; c.origin = o;
+        m_.cells.push_back(c);
+    }
+    // Receive gate: rises when a and b are 1, falls when b falls. Both output
+    // polarities are free, since the cell needs them internally.
+    int ac2(int a, int b, bool low, const std::string& o) {
+        if (b == ZERO) return ZERO;
+        Cell c; c.type = CellType::AC2; c.inst = "u" + std::to_string(cellCounter_++);
+        int y = newNet(), yn = newNet();
+        c.pins = {{"A", a}, {"B", b}, {"Y", y}, {"YN", yn}};
+        c.outputPins = {"Y", "YN"}; c.origin = o;
+        m_.cells.push_back(c);
+        inverse_[y] = yn;
+        inverse_[yn] = y;
+        return low ? yn : y;
     }
     std::pair<int, int> mutex2(int r1, int r2, int g1, int g2, const std::string& o) {
         Cell c; c.type = CellType::MUTEX2; c.inst = "u" + std::to_string(cellCounter_++);
@@ -169,20 +298,77 @@ private:
         }
         return xs[0];
     }
-    int andTree(std::vector<int> xs, const std::string& o = "") { return tree(xs, [&](int a, int b) { return and2(a, b, o); }); }
     int orTree(std::vector<int> xs, const std::string& o = "") { return tree(xs, [&](int a, int b) { return or2(a, b, o); }); }
+
+    // OR of signals that may each be active-high or active-low, delivered in
+    // the wanted polarity. NOR of active-high inputs gives active-low and NAND
+    // of active-low inputs gives active-high, so levels alternate and need no
+    // inverters in between. Inputs of ZERO are dropped; none left gives ZERO.
+    int orMerge(const std::vector<Sig>& in, bool wantLow, const std::string& o) {
+        std::vector<int> part[2];  // [0] active-high, [1] active-low
+        for (const Sig& s : in) if (s.net != ZERO) part[s.low].push_back(s.net);
+        while (part[0].size() + part[1].size() > 1) {
+            if (part[0].size() == 1 && part[1].size() == 1)
+                return wantLow ? nor2(part[0][0], dinv(part[1][0], o), o) : nand2(dinv(part[0][0], o), part[1][0], o);
+            if (part[wantLow].size() == 2 && part[!wantLow].empty())
+                return wantLow ? and2(part[1][0], part[1][1], o) : or2(part[0][0], part[0][1], o);
+            std::vector<int> next[2];
+            for (int low = 0; low < 2; ++low) {
+                const std::vector<int>& xs = part[low];
+                size_t groups = (xs.size() + 2) / 3, at = 0;
+                for (size_t g = 0; g < groups; ++g) {
+                    size_t n = (xs.size() - at + (groups - g) - 1) / (groups - g);
+                    const int* x = &xs[at];
+                    at += n;
+                    if (n == 1) next[low].push_back(x[0]);
+                    else if (low) next[0].push_back(n == 2 ? nand2(x[0], x[1], o) : nand3(x[0], x[1], x[2], o));
+                    else next[1].push_back(n == 2 ? nor2(x[0], x[1], o) : nor3(x[0], x[1], x[2], o));
+                }
+            }
+            part[0] = next[0];
+            part[1] = next[1];
+        }
+        if (!part[wantLow].empty()) return part[wantLow][0];
+        return part[!wantLow].empty() ? ZERO : dinv(part[!wantLow][0], o);
+    }
+    // The input polarity that lets orMerge of n signals end in `wantLow`
+    // without an inverter: one gate level for 2 or 3, two for 4 to 9.
+    static bool mergePolarity(int n, bool wantLow) { return n == 1 || n > 3 ? wantLow : !wantLow; }
+
+    // C-element tree (spec 7.4): at each level, groups of three left to
+    // right become an AL_C3, a final pair an AL_C2, and a final single
+    // element passes up. One C3 costs about half of the two C2s it replaces.
     int cTree(std::vector<int> xs, const std::string& o = "") {
+        if (xs.empty()) throw InternalError{"netlist builder: empty C-tree"};
         for (int x : xs) if (x == ZERO) throw InternalError{"netlist builder: C-tree with constant input"};
-        return tree(xs, [&](int a, int b) { return c2(a, b, o); });
+        while (xs.size() > 1) {
+            std::vector<int> nx;
+            size_t i = 0;
+            for (; i + 2 < xs.size(); i += 3) nx.push_back(c3(xs[i], xs[i + 1], xs[i + 2], o));
+            if (xs.size() - i == 2) nx.push_back(c2(xs[i], xs[i + 1], o));
+            else if (xs.size() - i == 1) nx.push_back(xs[i]);
+            xs = nx;
+        }
+        return xs[0];
     }
 
     // ---- pre-pass: counts ----
+    // Actions with equal keys do the same thing to the same target.
+    static std::string siteKey(const Node& n) {
+        if (n.kind == Node::Kind::Recv) return "recv " + n.chan + " " + n.var;
+        return (n.kind == Node::Kind::Send ? "send " + n.chan : "assign " + n.var) + " " + core::dumpExpr(*n.expr);
+    }
+
     void prePass() {
         std::function<void(const Node&)> walk = [&](const Node& n) {
-            if (n.kind == Node::Kind::Assign) writeCount_[n.var]++;
-            if (n.kind == Node::Kind::Recv && !n.var.empty()) writeCount_[n.var]++;
-            if (n.kind == Node::Kind::Send) chans_[n.chan].sendCount++;
-            if (n.kind == Node::Kind::Recv) chans_[n.chan].recvCount++;
+            bool write = n.kind == Node::Kind::Assign || (n.kind == Node::Kind::Recv && !n.var.empty());
+            if (write || (n.kind == Node::Kind::Send && n.expr)) {
+                if (siteIndex_.emplace(siteKey(n), (int)sites_.size()).second) {
+                    if (write) writeSites_[n.var]++;
+                    else chans_[n.chan].sends.push_back((int)sites_.size());
+                    sites_.push_back(Site{&n, "", {}});
+                }
+            }
             for (const auto& c : n.children) walk(*c);
         };
         // channels: ports then internal
@@ -237,78 +423,167 @@ private:
         for (const auto& v : proc_.vars) {
             Reg& r = regs_[v.name];
             r.width = v.width; r.reset = v.reset;
-            r.written = writeCount_[v.name] > 0;
-            if (!r.written) continue;
+            r.nports = writeSites_[v.name];
+            r.written = r.nports > 0;
+            if (!r.written) { unwritten_.insert(v.name); continue; }
             for (int b = 0; b < v.width; ++b) { r.q.push_back(newNet()); r.qn.push_back(newNet()); }
+            r.done = newNet();
             st_.registerBits += v.width;
         }
     }
 
+    // Builds each register's latches, its S/R merge trees and its one shared
+    // write-completion detector (spec 8.1, 8.4). Completion watches the
+    // merged S/R, so it acknowledges whichever write site is active.
     void finishRegisters() {
         for (const auto& v : proc_.vars) {
             Reg& r = regs_[v.name];
             if (!r.written) continue;
+            if ((int)r.wports.size() != r.nports) throw InternalError{"netlist builder: write-port count mismatch for " + v.name};
+            std::string o = "reg " + v.name;
+            std::vector<int> wc;  // per bit: the latch now holds the value being written
             for (int b = 0; b < r.width; ++b) {
-                std::vector<int> S, R;
-                for (const auto& port : r.wports) { S.push_back(port[b].t); R.push_back(port[b].f); }
-                int s = S.empty() ? ZERO : orTree(S, "reg " + v.name + " S"), rr = R.empty() ? ZERO : orTree(R, "reg " + v.name + " R");
-                srl(s, rr, (int)((r.reset >> b) & 1), r.q[b], r.qn[b], "reg " + v.name + "[" + std::to_string(b) + "]");
+                std::vector<Sig> S, R;
+                for (const auto& port : r.wports) { S.push_back({port[b].t, port[b].low}); R.push_back({port[b].f, port[b].low}); }
+                auto never = [](const std::vector<Sig>& xs) { for (const Sig& x : xs) if (x.net != ZERO) return false; return true; };
+                int init = (int)((r.reset >> b) & 1);
+                std::string ob = o + "[" + std::to_string(b) + "]";
+                if (never(S) && never(R)) throw InternalError{"netlist builder: bit with no write rails in " + v.name};
+                // A bit only ever written with one value has one input tied off.
+                int sn = never(S) ? tieHigh() : orMerge(S, true, o + " S");
+                int rn = never(R) ? tieHigh() : orMerge(R, true, o + " R");
+                srn(sn, rn, init, r.q[b], r.qn[b], ob);
+                // ~(SN & q | RN & qn) is 0 when idle, and 1 once the addressed
+                // side of the latch has switched.
+                wc.push_back(aoi22(sn, r.q[b], rn, r.qn[b], o + " wc"));
             }
+            alias(r.done, cTree(wc, o + " done"));
         }
     }
 
     // ---- 8.2 / 8.3 expression site ----
-    std::vector<Rail> site(int r, const Aig& aig, const std::string& o) {
+    // Builds the evaluator of one expression and returns its output rails,
+    // where possible in polarity `wantLow`.
+    //
+    // dr style: every rail of every gate is written so that at most one of
+    // its product terms can fire for given operand values, and that term
+    // cannot fire before the operand it depends on is known. So each net
+    // pulses at most once per handshake, however late an operand that did
+    // not matter arrives (docs/05-datapath.md).
+    std::vector<PRail> site(int r, const Aig& aig, bool wantLow, const std::string& o) {
         st_.expressionSites++;
         st_.aigAndNodes += aig.andCount();
-        std::map<int, Rail> memo;
-        std::function<Rail(Edge)> edge = [&](Edge e) -> Rail {
-            Rail rail;
-            if (e.node == 0) rail = Rail{ZERO, r};
-            else {
-                auto it = memo.find(e.node);
-                if (it != memo.end()) rail = it->second;
-                else {
-                    const Aig::NodeData& nd = aig.node(e.node);
-                    if (nd.isInput) {
-                        const Reg& reg = regs_.at(nd.var);
-                        if (!reg.written) {
-                            bool bit = (reg.reset >> nd.bit) & 1;
-                            rail = bit ? Rail{r, ZERO} : Rail{ZERO, r};
-                        } else {
-                            rail = Rail{and2(r, reg.q[nd.bit], o + " read " + nd.var), and2(r, reg.qn[nd.bit], o + " read " + nd.var)};
-                        }
-                    } else {
-                        Rail x = edge(nd.a), y = edge(nd.b);
-                        if (style_ == EvalStyle::DR) {
-                            rail = Rail{and2(x.t, y.t, o + " and"), or2(x.f, y.f, o + " and")};
-                        } else {
-                            int p11 = c2(x.t, y.t, o + " dims"), p00 = c2(x.f, y.f, o + " dims");
-                            int p01 = c2(x.f, y.t, o + " dims"), p10 = c2(x.t, y.f, o + " dims");
-                            rail = Rail{p11, orTree({p00, p01, p10}, o + " dims")};
-                        }
-                    }
-                    memo[e.node] = rail;
-                }
+        const bool dims = style_ == EvalStyle::DIMS;
+        std::map<int, PRail> native;  // AIG node -> its rails as built
+        auto rail = [&](Edge e, bool low, bool ungated = false) -> PRail {
+            if (ungated && aig.node(e.node).isInput) {
+                // The register is stable while the site is active (spec 8.5).
+                // q is both the active-high t rail and the active-low f rail.
+                const Reg& reg = regs_.at(aig.node(e.node).var);
+                int q = reg.q[aig.node(e.node).bit], qn = reg.qn[aig.node(e.node).bit];
+                return e.neg != low ? PRail{qn, q, low} : PRail{q, qn, low};
             }
-            if (e.neg) std::swap(rail.t, rail.f);
-            return rail;
+            auto it = native.find(e.node);
+            if (it == native.end()) {
+                const Aig::NodeData& nd = aig.node(e.node);
+                if (!nd.isInput) throw InternalError{"netlist builder: expression gate used before it is built"};
+                const Reg& reg = regs_.at(nd.var);
+                std::string ro = o + " read " + nd.var;
+                PRail x = dims ? PRail{and2(r, reg.q[nd.bit], ro), and2(r, reg.qn[nd.bit], ro), false}
+                               : PRail{nand2(r, reg.q[nd.bit], ro), nand2(r, reg.qn[nd.bit], ro), true};
+                it = native.emplace(e.node, x).first;
+            }
+            PRail x = it->second;
+            if (x.low != low) x = PRail{dinv(x.t, o + " pol"), dinv(x.f, o + " pol"), low};
+            if (e.neg) std::swap(x.t, x.f);
+            return x;
         };
-        std::vector<Rail> outs;
-        for (const Edge& e : aig.outputs()) outs.push_back(edge(e));
+        RailMapOptions mo;
+        mo.dims = dims;
+        mo.wantLow = wantLow;
+        for (const RailGate& g : mapRails(aig, mo)) {
+            if (dims) {
+                native[g.root] = dimsGate(g, rail(g.in[0], false), rail(g.in[1], false), o + " dims");
+                continue;
+            }
+            PRail x = rail(g.in[0], g.low), y = rail(g.in[1], g.low, g.ungated(1)), z;
+            if (g.arity() == 3) z = rail(g.in[2], g.low, g.ungated(2));
+            native[g.root] = drGate(g, x, y, z, o + " and");
+        }
+        std::vector<PRail> outs;
+        for (const Edge& e : aig.outputs()) {
+            if (e.node == 0) outs.push_back(e.neg ? PRail{r, ZERO, false} : PRail{ZERO, r, false});
+            else outs.push_back(rail(e, wantLow));
+        }
         return outs;
     }
 
-    // ---- 8.4 write port ----
-    int wport(const std::string& var, const std::vector<Rail>& d, const std::string& o) {
-        Reg& r = regs_.at(var);
-        if (!r.written) throw InternalError{"netlist builder: write to unwritten variable " + var};
-        r.wports.push_back(d);
-        std::vector<int> wc;
-        for (int b = 0; b < r.width; ++b)
-            wc.push_back(or2(and2(d[b].t, r.q[b], o + " wc"), and2(d[b].f, r.qn[b], o + " wc"), o + " wc"));
-        return cTree(wc, o + " done");
+    PRail drGate(const RailGate& g, const PRail& x, const PRail& y, const PRail& z, const std::string& o) {
+        switch (g.kind) {
+        case RailGate::Kind::And2:  // t = x.t y.t;  f = x.f + x.t y.f
+            if (g.low) return PRail{nor2(x.t, y.t, o), aoi22(x.f, x.t, x.f, y.f, o), false};
+            return PRail{nand2(x.t, y.t, o), aoi21(x.t, y.f, x.f, o), true};
+        case RailGate::Kind::Xor2:  // t = x.t y.f + x.f y.t;  f = x.t y.t + x.f y.f
+            if (g.low) return PRail{aoi22(x.t, y.t, x.f, y.f, o), aoi22(x.t, y.f, x.f, y.t, o), false};
+            return PRail{aoi22(x.t, y.f, x.f, y.t, o), aoi22(x.t, y.t, x.f, y.f, o), true};
+        case RailGate::Kind::Mux2:  // t = x.t y.t + x.f z.t;  f = x.t y.f + x.f z.f
+            if (g.low) throw InternalError{"netlist builder: active-low multiplexer"};
+            return PRail{aoi22(x.t, y.t, x.f, z.t, o), aoi22(x.t, y.f, x.f, z.f, o), true};
+        }
+        throw InternalError{"netlist builder: unknown rail gate"};
     }
+
+    // Delay-insensitive minterm gates: one C-element per operand combination.
+    PRail dimsGate(const RailGate& g, const PRail& x, const PRail& y, const std::string& o) {
+        int p11 = c2(x.t, y.t, o), p00 = c2(x.f, y.f, o), p01 = c2(x.f, y.t, o), p10 = c2(x.t, y.f, o);
+        if (g.kind == RailGate::Kind::Xor2) return PRail{or2(p01, p10, o), or2(p00, p11, o), false};
+        return PRail{p11, orMerge({{p00}, {p01}, {p10}}, false, o), false};
+    }
+
+    // ---- 8.4 write ports ----
+    // Builds every assignment, data send and receive once, after the control
+    // tree has collected the requests of all its uses.
+    //
+    // A variable has one completion detector shared by all its write sites
+    // (finishRegisters). A lone assignment uses it as its acknowledge
+    // directly. Otherwise each use claims it through C2(request, done), so
+    // only the active one sees it. Receives always do: their rails stay up
+    // until the channel data is gone, even if the request has fallen, and the
+    // C-element waits for both. If a receive is shared, the gates see the OR
+    // of the requests, which falls a little later than the request itself; the
+    // acknowledge must wait for that too, or the gates could still be open
+    // when the next token arrives.
+    void finishSites() {
+        for (Site& s : sites_) {
+            const Node& n = *s.node;
+            std::vector<Sig> reqs;
+            for (const auto& u : s.uses) reqs.push_back({u.first, false});
+            int r = orMerge(reqs, false, s.origin + " share");
+            if (n.kind == Node::Kind::Send) {
+                ChanInfo& c = chans_.at(n.chan);
+                sendRails_[&s - &sites_[0]] = site(r, buildAig(*n.expr, proc_, &unwritten_), mergePolarity((int)c.sends.size(), false), s.origin);
+                continue;
+            }
+            Reg& reg = regs_.at(n.var);
+            bool low = mergePolarity(reg.nports, true);
+            if (n.kind == Node::Kind::Recv) {
+                ChanInfo& c = chans_.at(n.chan);
+                std::vector<PRail> d;
+                for (int b = 0; b < c.width; ++b) d.push_back(PRail{ac2(r, c.t[b], low, s.origin), ac2(r, c.f[b], low, s.origin), low});
+                reg.wports.push_back(d);
+                for (const auto& u : s.uses) {
+                    if (u.first == r) c2(u.first, reg.done, s.origin + " wack", u.second);
+                    else alias(u.second, c3(u.first, r, reg.done, s.origin + " wack"));
+                    c.recvDone.push_back(u.second);
+                }
+                continue;
+            }
+            reg.wports.push_back(site(r, buildAig(*n.expr, proc_, &unwritten_), low, s.origin));
+            if (reg.nports == 1 && s.uses.size() == 1) alias(s.uses[0].second, reg.done);
+            else for (const auto& u : s.uses) c2(u.first, reg.done, s.origin + " wack", u.second);
+        }
+    }
+    std::map<int, std::vector<PRail>> sendRails_;  // site index -> rails
 
     // ---- 8.6 validity ----
     int valid(ChanInfo& c) {
@@ -330,7 +605,10 @@ private:
         int hL = and2(gL, ka, o + " hold"), hR = and2(gR, ka, o + " hold");
         int rL = or2(L.v, hL, o + " req"), rR = or2(R.v, hR, o + " req");
         mutex2(rL, rR, gL, gR, o + " mutex");
-        auto g = [&](int x, int y) { return or2(and2(x, gL, o + " mux"), and2(y, gR, o + " mux"), o + " mux"); };
+        auto g = [&](int x, int y) {
+            if (x == ZERO || y == ZERO) return x == ZERO ? and2(y, gR, o + " mux") : and2(x, gL, o + " mux");
+            return inv(aoi22(x, gL, y, gR, o + " mux"), o + " mux");
+        };
         MergeOut out;
         for (size_t j = 0; j < L.rails.size(); ++j) out.k.rails.push_back(Rail{g(L.rails[j].t, R.rails[j].t), g(L.rails[j].f, R.rails[j].f)});
         for (size_t j = 0; j < L.tag.size(); ++j) out.k.tag.push_back(g(L.tag[j], R.tag[j]));
@@ -406,6 +684,12 @@ private:
         ctl(*proc_.body, br, ba, "body");
     }
 
+    void useSite(const Node& n, int r, int a, const std::string& origin) {
+        Site& s = sites_[siteIndex_.at(siteKey(n))];
+        if (s.uses.empty()) s.origin = origin;
+        s.uses.push_back({r, a});
+    }
+
     // ---- 9 control tree; `a` must be driven ----
     void ctl(const Node& n, int r, int a, const std::string& path) {
         switch (n.kind) {
@@ -416,6 +700,10 @@ private:
             int i = r;
             for (size_t k = 0; k < n.children.size(); ++k) {
                 std::string o = path + " seq" + std::to_string(k);
+                // The last child needs no sequencer element: nothing in this
+                // Seq waits for it, and whoever activated the Seq waits for
+                // its full return to zero anyway.
+                if (k + 1 == n.children.size()) { ctl(*n.children[k], i, a, o); return; }
                 int cr = newNet(), ca = newNet();
                 int na = inv(ca, o);
                 int x = c2(i, inv(na, o), o);
@@ -424,7 +712,7 @@ private:
                 ctl(*n.children[k], cr, ca, o);
                 i = t;
             }
-            alias(a, i);
+            alias(a, i);  // only reached by an empty Seq
             return;
         }
         case Node::Kind::Par: {
@@ -439,7 +727,7 @@ private:
         }
         case Node::Kind::Case: {
             const Reg& sel = regs_.at(n.var);
-            std::vector<int> acks;
+            std::vector<Sig> acks;
             for (size_t k = 0; k < n.children.size(); ++k) {
                 int lvl;
                 if (n.mode == Node::CaseMode::Bit) lvl = k == 0 ? sel.q[0] : sel.qn[0];
@@ -447,54 +735,36 @@ private:
                 std::string o = path + " case" + std::to_string(k);
                 int cr = and2(r, lvl, o), ca = newNet();
                 ctl(*n.children[k], cr, ca, o);
-                acks.push_back(ca);
+                acks.push_back({ca, false});
             }
-            alias(a, orTree(acks, path + " case merge"));
+            alias(a, orMerge(acks, false, path + " case merge"));
             return;
         }
         case Node::Kind::WhileC: {
             const Reg& c = regs_.at(n.var);
             std::string o = path + " while";
             int ca = newNet(), cr = newNet();
-            int set = andTree({r, c.q[0], inv(ca, o)}, o);
+            int set = inv(nand3(r, c.q[0], inv(ca, o), o), o);
             srl(set, ca, 0, cr, ZERO, o + " latch");
             ctl(*n.children[0], cr, ca, o);
-            and2(and2(r, c.qn[0], o), nor2(ca, cr, o), o, a);
+            alias(a, inv(nand3(r, c.qn[0], nor2(ca, cr, o), o), o));
             return;
         }
-        case Node::Kind::Assign: {
-            std::string o = path + " assign " + n.var;
-            Aig aig = buildAig(*n.expr, proc_);
-            std::vector<Rail> d = site(r, aig, o);
-            alias(a, wport(n.var, d, o));
+        case Node::Kind::Assign:
+            useSite(n, r, a, path + " assign " + n.var);
             return;
-        }
-        case Node::Kind::Send: {
-            ChanInfo& c = chans_.at(n.chan);
-            SendSite s; s.r = r; s.a = a;
-            if (n.expr) {
-                Aig aig = buildAig(*n.expr, proc_);
-                s.rails = site(r, aig, path + " send " + n.chan);
-            }
-            c.sendSites.push_back(s);
+        case Node::Kind::Send:
+            chans_.at(n.chan).uses.push_back({r, a});
+            if (n.expr) useSite(n, r, a, path + " send " + n.chan);
             return;
-        }
-        case Node::Kind::Recv: {
-            ChanInfo& c = chans_.at(n.chan);
-            std::string o = path + " recv " + n.chan;
+        case Node::Kind::Recv:
             if (n.var.empty()) {
-                int g = c2(r, valid(c), o);
-                c.recvDone.push_back(g);
-                alias(a, g);
+                ChanInfo& c = chans_.at(n.chan);
+                c.recvDone.push_back(c2(r, valid(c), path + " recv " + n.chan, a));
                 return;
             }
-            std::vector<Rail> d;
-            for (int b = 0; b < c.width; ++b) d.push_back(Rail{c2(r, c.t[b], o), c2(r, c.f[b], o)});
-            int done = wport(n.var, d, o);
-            c.recvDone.push_back(done);
-            alias(a, done);
+            useSite(n, r, a, path + " recv " + n.chan);
             return;
-        }
         }
     }
 
@@ -504,25 +774,26 @@ private:
             ChanInfo& c = chans_.at(name);
             std::string o = "chan " + name;
             if (!c.isInput) {
-                if (c.width > 0) {
-                    for (int b = 0; b < c.width; ++b) {
-                        std::vector<int> ts, fs;
-                        for (const auto& s : c.sendSites) { ts.push_back(s.rails[b].t); fs.push_back(s.rails[b].f); }
-                        alias(c.t[b], ts.empty() ? ZERO : orTree(ts, o));
-                        alias(c.f[b], fs.empty() ? ZERO : orTree(fs, o));
-                    }
-                } else {
-                    std::vector<int> rs;
-                    for (const auto& s : c.sendSites) rs.push_back(s.r);
-                    alias(c.r, rs.empty() ? ZERO : orTree(rs, o));
+                for (int b = 0; b < c.width; ++b) {
+                    std::vector<Sig> ts, fs;
+                    for (int s : c.sends) { const PRail& x = sendRails_.at(s)[b]; ts.push_back({x.t, x.low}); fs.push_back({x.f, x.low}); }
+                    alias(c.t[b], orMerge(ts, false, o));
+                    alias(c.f[b], orMerge(fs, false, o));
                 }
-                for (const auto& s : c.sendSites) {
-                    if (c.sendSites.size() == 1) alias(s.a, c.a);
-                    else c2(s.r, c.a, o + " ack", s.a);
+                if (c.width == 0) {
+                    std::vector<Sig> rs;
+                    for (const auto& u : c.uses) rs.push_back({u.first, false});
+                    alias(c.r, orMerge(rs, false, o));
+                }
+                for (const auto& u : c.uses) {
+                    if (c.uses.size() == 1) alias(u.second, c.a);
+                    else c2(u.first, c.a, o + " ack", u.second);
                 }
             } else {
                 if (c.inSelect) continue;  // its ack is driven by the arbiter leaf
-                alias(c.a, c.recvDone.empty() ? ZERO : orTree(c.recvDone, o + " ack"));
+                std::vector<Sig> acks;
+                for (int d : c.recvDone) acks.push_back({d, false});
+                alias(c.a, orMerge(acks, false, o + " ack"));
             }
         }
     }

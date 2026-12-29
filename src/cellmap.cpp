@@ -1,5 +1,5 @@
 // cellmap.cpp -- cell mapping (spec 15.1) and built-in decompositions of
-// the C-element and the SR latch (spec 15.2)
+// the C-elements and the latches (spec 15.2)
 //
 // Order: decomposition first (when requested), then mapping, so that the
 // simple gates a decomposition produces are mapped as well. The inverter
@@ -56,7 +56,12 @@ struct Appender {
     int inv(int a, const std::string& o) { return gate(CellType::INV, {{"A", a}, {"Y", net()}}, o); }
     int and2(int a, int b, const std::string& o, int out = -1) { return gate(CellType::AND2, {{"A", a}, {"B", b}, {"Y", out < 0 ? net() : out}}, o); }
     int or2(int a, int b, const std::string& o, int out = -1) { return gate(CellType::OR2, {{"A", a}, {"B", b}, {"Y", out < 0 ? net() : out}}, o); }
-    int nor2(int a, int b, const std::string& o) { return gate(CellType::NOR2, {{"A", a}, {"B", b}, {"Y", net()}}, o); }
+    int nor2(int a, int b, const std::string& o, int out = -1) { return gate(CellType::NOR2, {{"A", a}, {"B", b}, {"Y", out < 0 ? net() : out}}, o); }
+    int nand2(int a, int b, const std::string& o, int out) { return gate(CellType::NAND2, {{"A", a}, {"B", b}, {"Y", out}}, o); }
+    int nand3(int a, int b, int c, const std::string& o, int out) { return gate(CellType::NAND3, {{"A", a}, {"B", b}, {"C", c}, {"Y", out}}, o); }
+    int aoi22(int a1, int a2, int b1, int b2, const std::string& o, int out = -1) {
+        return gate(CellType::AOI22, {{"A1", a1}, {"A2", a2}, {"B1", b1}, {"B2", b2}, {"Y", out < 0 ? net() : out}}, o);
+    }
 };
 
 int pin(const Cell& c, const char* name) {
@@ -67,22 +72,27 @@ int pin(const Cell& c, const char* name) {
 void decompose(Module& m) {
     std::vector<Cell> keep;
     std::vector<Cell> state;
-    for (const auto& c : m.cells) (c.type == CellType::C2 || c.type == CellType::SRL ? state : keep).push_back(c);
+    for (const auto& c : m.cells) (isStateCell(c.type) && c.type != CellType::MUTEX2 ? state : keep).push_back(c);
     if (state.empty()) return;
     Appender ap(m);  // indices continue past every original name
     m.cells = keep;
     int rst = findRst(m);
-    int rstn = -1;
-    auto rstnNet = [&]() { if (rstn < 0) rstn = ap.inv(rst, "decomp rstn"); return rstn; };
     for (const auto& c : state) {
         std::string o = "decomp " + c.inst;
         if (c.type == CellType::C2) {
             int A = pin(c, "A"), B = pin(c, "B"), Y = pin(c, "Y");
-            int p = ap.and2(A, B, o);
-            int s = ap.or2(A, B, o);
-            int h = ap.and2(Y, s, o);
-            int mm = ap.or2(p, h, o);
-            ap.and2(mm, rstnNet(), o, Y);
+            ap.nor2(ap.aoi22(ap.or2(A, B, o), Y, A, B, o), rst, o, Y);
+        } else if (c.type == CellType::C3) {
+            int A = pin(c, "A"), B = pin(c, "B"), Cc = pin(c, "C"), Y = pin(c, "Y");
+            ap.nor2(ap.aoi22(ap.or2(ap.or2(A, B, o), Cc, o), Y, ap.and2(A, B, o), Cc, o), rst, o, Y);
+        } else if (c.type == CellType::AC2) {
+            int A = pin(c, "A"), B = pin(c, "B"), Y = pin(c, "Y"), YN = pin(c, "YN");
+            ap.aoi22(B, Y, B, A, o, YN);
+            ap.gate(CellType::INV, {{"A", YN}, {"Y", Y}}, o);
+        } else if (c.type == CellType::SRN) {
+            int SN = pin(c, "SN"), RN = pin(c, "RN"), RSTN = pin(c, "RSTN"), Q = pin(c, "Q"), QN = pin(c, "QN");
+            if (c.param == 0) { ap.nand2(SN, QN, o, Q); ap.nand3(RN, Q, RSTN, o, QN); }
+            else { ap.nand3(SN, QN, RSTN, o, Q); ap.nand2(RN, Q, o, QN); }
         } else {
             int S = pin(c, "S"), R = pin(c, "R"), Q = pin(c, "Q"), QN = pin(c, "QN");
             int u = ap.or2(S, Q, o);

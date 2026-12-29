@@ -19,8 +19,16 @@ const char* cellTypeName(CellType t) {
     case CellType::AND2: return "AL_AND2";
     case CellType::OR2: return "AL_OR2";
     case CellType::NOR2: return "AL_NOR2";
+    case CellType::NAND2: return "AL_NAND2";
+    case CellType::NAND3: return "AL_NAND3";
+    case CellType::NOR3: return "AL_NOR3";
+    case CellType::AOI21: return "AL_AOI21";
+    case CellType::AOI22: return "AL_AOI22";
     case CellType::C2: return "AL_C2";
+    case CellType::C3: return "AL_C3";
+    case CellType::AC2: return "AL_AC2";
     case CellType::SRL: return "AL_SRL";
+    case CellType::SRN: return "AL_SRN";
     case CellType::MUTEX2: return "AL_MUTEX2";
     case CellType::TIELO: return "AL_TIELO";
     case CellType::Mapped: return "MAPPED";
@@ -29,7 +37,8 @@ const char* cellTypeName(CellType t) {
 }
 
 bool isStateCell(CellType t) {
-    return t == CellType::C2 || t == CellType::SRL || t == CellType::MUTEX2;
+    return t == CellType::C2 || t == CellType::C3 || t == CellType::AC2 || t == CellType::SRL || t == CellType::SRN ||
+           t == CellType::MUTEX2;
 }
 
 int Module::newNet(const std::string& name) {
@@ -53,7 +62,7 @@ namespace {
 
 bool cellIsState(const Cell& c) {
     if (c.type != CellType::Mapped) return isStateCell(c.type);
-    return c.mappedName.find("C2") != std::string::npos || c.mappedName.find("SRL") != std::string::npos ||
+    return c.mappedName.find("C2") != std::string::npos || c.mappedName.find("C3") != std::string::npos || c.mappedName.find("SRL") != std::string::npos || c.mappedName.find("SRN") != std::string::npos ||
            c.mappedName.find("MUTEX") != std::string::npos || c.mappedName.find("CEL") != std::string::npos;
 }
 
@@ -145,8 +154,9 @@ void checkNetlist(const Netlist& nl) {
 
 std::map<std::string, int> cellCounts(const Module& m) {
     std::map<std::string, int> c;
-    for (CellType t : {CellType::INV, CellType::AND2, CellType::OR2, CellType::NOR2, CellType::C2,
-                       CellType::SRL, CellType::MUTEX2, CellType::TIELO})
+    for (CellType t : {CellType::INV, CellType::NAND2, CellType::NAND3, CellType::AND2, CellType::OR2, CellType::NOR2, CellType::NOR3,
+                       CellType::AOI21, CellType::AOI22, CellType::C2, CellType::C3, CellType::AC2, CellType::SRL, CellType::SRN,
+                       CellType::MUTEX2, CellType::TIELO})
         c[cellTypeName(t)] = 0;
     for (const auto& cell : m.cells)
         c[cell.type == CellType::Mapped ? cell.mappedName : cellTypeName(cell.type)]++;

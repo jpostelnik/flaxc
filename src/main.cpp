@@ -21,6 +21,7 @@
 #include "lexer.h"
 #include "lower.h"
 #include "netlist.h"
+#include "opt.h"
 #include "parser.h"
 #include "sema.h"
 #include "tbgen.h"
@@ -46,6 +47,7 @@ struct Options {
     std::string dump;  // ast | core | aig | netlist
     bool interp = false;
     bool lint = false;  // diagnostics only, no output files
+    int optLevel = 1;   // -O0 / -O1 (spec 5.6)
     InterpOptions interpOpts;
 };
 
@@ -55,6 +57,7 @@ void usage(FILE* f) {
         "  -o <dir>                 output directory (default \".\")\n"
         "  --top <name>             select top (spec 4.8)\n"
         "  --eval-style dr|dims     expression style (default dr)\n"
+        "  -O0 | -O1                Core IR optimization level (default -O1, spec 5.6)\n"
         "  --emit-tb                write tb_<Top>.v\n"
         "  --emit-dot               write <Top>.system.dot and <Top>.<Proc>.dot diagrams\n"
         "  --cellmap <file>         apply cell mapping (spec 15.1)\n"
@@ -87,6 +90,8 @@ bool parseArgs(int argc, char** argv, Options& o) {
             else if (s == "dims") o.style = EvalStyle::DIMS;
             else { std::fprintf(stderr, "flaxc: unknown eval style '%s'\n", s.c_str()); return false; }
         }
+        else if (a == "-O0") o.optLevel = 0;
+        else if (a == "-O1") o.optLevel = 1;
         else if (a == "--emit-tb") o.emitTb = true;
         else if (a == "--emit-dot") o.emitDot = true;
         else if (a == "--cellmap") o.cellMap = need("--cellmap");
@@ -217,6 +222,11 @@ int run(const Options& o) {
     diag.print();
     if (!ok || diag.hasErrors()) return 1;
     if (o.lint) return 0;
+
+    OptOptions oopts;
+    oopts.level = o.optLevel;
+    OptStats ostats;
+    optimizeProgram(prog, oopts, ostats);
 
     if (o.dump == "core") { std::fputs(core::dump(prog).c_str(), stdout); return 0; }
     if (o.dump == "aig") { dumpAigSites(prog); return 0; }

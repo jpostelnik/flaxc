@@ -69,3 +69,30 @@ byte-exact and used by the golden tests. Example:
       (assign a _t0)
       (send S a))))
 ```
+
+## Optimization (`src/opt.cpp`, spec 5.6)
+
+After lowering, four passes rewrite the Core IR (`-O1`, the default;
+`-O0` turns them off). None of them changes what the outside world sees:
+every channel carries the same values, and channel actions keep their
+order.
+
+- **Constants.** A variable that is never written becomes its reset value,
+  an expression whose logic folds to a constant becomes that constant, and
+  an `if` whose condition is then known keeps only the branch it takes.
+- **Copy propagation.** After `v = e` where `e` is free wiring (a variable,
+  a slice, a constant), later statements read `e` instead of `v`, until a
+  statement that writes `v` or `e`'s source. Example: a select arm's
+  `v = _k[5:2]; R ! {0, v}` becomes `R ! {0, _k[5:2]}`.
+- **Dead code.** Liveness analysis (including values carried around loops)
+  deletes assignments nobody reads, so the example above also loses `v`'s
+  register. A receive into an unused variable keeps the channel action but
+  needs no register.
+- **Parallelization.** Neighbouring statements that touch disjoint
+  variables run in a `par`, with at most one channel action per group. A
+  channel action is never grouped with a loop: if the loop never ends, a
+  send or receive after it must not happen.
+  Example: the accumulator's copy-back `a = _t0` now runs alongside
+  `S ! _t0` instead of before it.
+
+`--dump=core` shows the optimized IR; add `-O0` to see the raw lowering.

@@ -28,7 +28,9 @@ set(FLAXC_SOURCES
   src/sema.cpp
   src/core_ir.cpp
   src/lower.cpp
+  src/opt.cpp
   src/aig.cpp
+  src/railmap.cpp
   src/netlist.cpp
   src/build_netlist.cpp
   src/verilog.cpp

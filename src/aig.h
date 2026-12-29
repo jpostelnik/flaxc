@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,7 +74,8 @@ private:
 
 // Builds the AIG for a Core IR expression. `width` is the target width of the
 // site (the Assign target or channel width); the expression already has that
-// width by construction. Variable widths come from `proc`.
-Aig buildAig(const core::Expr& e, const core::Process& proc);
+// width by construction. Variable widths come from `proc`. Variables listed in
+// `unwritten` have no register and read as their reset value.
+Aig buildAig(const core::Expr& e, const core::Process& proc, const std::set<std::string>* unwritten = nullptr);
 
 }  // namespace flax

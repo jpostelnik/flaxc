@@ -2,9 +2,11 @@
 
 File: `cellmap.cpp`. Spec: 15.
 
-The compiler emits eight abstract cells (`AL_INV`, `AL_AND2`, `AL_OR2`,
-`AL_NOR2`, `AL_C2`, `AL_SRL`, `AL_MUTEX2`, `AL_TIELO`) because the FlexIC
-Gen 3 cell list is not public. To target a real library, write a map file:
+The compiler emits sixteen abstract cells (`AL_INV`, `AL_NAND2`, `AL_NAND3`,
+`AL_AND2`, `AL_OR2`, `AL_NOR2`, `AL_NOR3`, `AL_AOI21`, `AL_AOI22`, `AL_C2`,
+`AL_C3`, `AL_AC2`, `AL_SRL`, `AL_SRN`, `AL_MUTEX2`, `AL_TIELO`) so that the netlist does not depend on one vendor's cell names.
+`flow/al_cells_g3sc.v` maps them onto the FlexIC G3SC_T5 library, and
+`scripts/area_report.py` prices a netlist with that mapping. To target a real library, write a map file:
 
 ```
 # AL cell  = target cell   pin map (AL pin = target pin[:inv])

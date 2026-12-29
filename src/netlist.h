@@ -10,10 +10,10 @@
 namespace flax {
 
 // Abstract cell types (spec 7.4). Pin names are normative.
-enum class CellType { INV, AND2, OR2, NOR2, C2, SRL, MUTEX2, TIELO, Mapped };
+enum class CellType { INV, NAND2, NAND3, AND2, OR2, NOR2, NOR3, AOI21, AOI22, C2, C3, AC2, SRL, SRN, MUTEX2, TIELO, Mapped };
 
 const char* cellTypeName(CellType t);  // "AL_INV", ...
-bool isStateCell(CellType t);          // C2, SRL, MUTEX2
+bool isStateCell(CellType t);          // C2, C3, AC2, SRL, SRN, MUTEX2
 
 struct Net {
     int id = 0;
@@ -28,7 +28,7 @@ struct Cell {
     std::string inst;                    // "u12"
     std::vector<std::pair<std::string, int>> pins;  // (pin name, net id); outputs listed too
     std::vector<std::string> outputPins; // which of `pins` are outputs
-    int param = 0;                       // SRL: INIT
+    int param = 0;                       // SRL, SRN: INIT
     std::string origin;                  // comment (deterministic)
 };
 

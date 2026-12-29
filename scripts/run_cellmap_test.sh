@@ -3,6 +3,16 @@
 # with the sample cell map (tests/tst.map) and --decompose, simulate with
 # the TST wrapper library, and compare against the interpreter. Also checks
 # that the same map without --decompose fails with E030.
+#
+# Delay spread: the decomposed C-element and latch (spec 15.2) are correct
+# only if their internal feedback loop is faster than the environment
+# (spec TA2). Giving every gate inside one decomposed cell its own random
+# delay over a wide range violates that by construction: at a 3x spread
+# (5..15) multisite fails about 1 seed in 10. Real cells keep their gates
+# adjacent, so their delays track. The test therefore uses a 2x spread
+# (10..20), where TA2 holds, over several seeds. The atomic-cell runs of
+# run_examples.sh cover wide spreads (up to 1000x).
+SEEDS=${SEEDS:-"1 2 3 4 5"}
 set -u
 cd "$(dirname "$0")/.."
 FLAXC=build/flaxc
@@ -15,11 +25,14 @@ for ex in buf gcd multisite; do
   $FLAXC examples/$ex/prog.flx --interp --in-dir examples/$ex --out-dir $o/ref >/dev/null 2>&1
   top=$(ls $o/*.stats.json | xargs basename | sed 's/.stats.json//')
   iverilog -g2012 -o $o/sim.vvp $o/al_cells.v tests/tst_cells.v $o/$top.v $o/tb_$top.v >$o/iverilog.log 2>&1 || { echo "$ex: FAIL (iverilog)"; fail=1; continue; }
-  vvp -n $o/sim.vvp +flx_in=examples/$ex +flx_out=$o/sim +flx_seed=3 +flx_dmin=1 +flx_dmax=50 >$o/sim.log 2>&1
   r=PASS
-  grep -q FLX-DONE $o/sim.log || r="FAIL (no FLX-DONE)"
-  grep -q FLX-PROTOCOL $o/sim.log && r="FAIL (protocol)"
-  for f in $o/ref/*.out; do cmp -s $f $o/sim/$(basename $f) || r="FAIL ($(basename $f) differs)"; done
+  for seed in $SEEDS; do
+    vvp -n $o/sim.vvp +flx_in=examples/$ex +flx_out=$o/sim +flx_seed=$seed +flx_dmin=10 +flx_dmax=20 >$o/sim.log 2>&1
+    grep -q FLX-DONE $o/sim.log || r="FAIL (seed $seed: no FLX-DONE)"
+    grep -q FLX-PROTOCOL $o/sim.log && r="FAIL (seed $seed: protocol)"
+    for f in $o/ref/*.out; do cmp -s $f $o/sim/$(basename $f) || r="FAIL (seed $seed: $(basename $f) differs)"; done
+    [ "$r" = PASS ] || break
+  done
   echo "$ex mapped+decomposed: $r"
   [ "$r" = PASS ] || fail=1
 done

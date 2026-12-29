@@ -16,14 +16,16 @@ structures in the headers, so each can be read on its own.
    |  core_ir.cpp      spec 5.5   Core IR dump (normative text format)
    v
  Core IR -------------------------------- > dot.cpp     (diagrams)
+   |  opt.cpp          spec 5.6   Core IR optimizer (-O1)
    |  aig.cpp          spec 6     each expression -> AND-inverter graph
+   |  railmap.cpp      spec 8.3   AIG -> dual-rail AND / XOR / MUX gates
    |  build_netlist.cpp spec 7-12 Core IR + AIGs -> abstract-cell netlist
    |  netlist.cpp      spec 17.5  data structure + static checker
    |  cellmap.cpp      spec 15    optional mapping / decomposition
    v
  netlist
    |  verilog.cpp      spec 14    structural Verilog + stats JSON
-   |  al_cells_v.cpp   spec 14.3  simulation models of the 8 abstract cells
+   |  al_cells_v.cpp   spec 14.3  simulation models of the 16 abstract cells
    |  tbgen.cpp        spec 16.2  testbench with protocol monitors
    v
  <Top>.v  al_cells.v  tb_<Top>.v  <Top>.stats.json  *.dot
